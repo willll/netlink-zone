@@ -12,7 +12,7 @@ One Python file, standard library only. It runs two servers:
   and **Wait** links that start the game's direct modem call.
 
 The race itself is still modem to modem: with the
-[ESP-SaturnModem-bridge](../ESP-SaturnModem-bridge), one player dials the other's bridge or a match server
+[ESP-SaturnModem-bridge](https://github.com/willll/ESP-SaturnModem-bridge), one player dials the other's bridge or a match server
 code. Wait needs a ring signal that a bridge can't make: the waiting player dials `0` instead.
 
 ## Run
