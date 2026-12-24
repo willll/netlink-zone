@@ -74,6 +74,45 @@ class Zone(unittest.TestCase):
             self.assertEqual(self.get(bad)[0], 404, bad)
         self.assertIn(SATURN_UA, self.out.getvalue())
 
+    def test_race(self):
+        a, _ = self.login('alice')
+        a.sendall(b'JOIN #daytona\r\n')
+        self.read(a)
+        self.hub.create_race('10.0.0.7', 'daytona')  # the lobby page's "Open a race", from alice's bridge
+        self.assertEqual(self.hub.open_races('daytona'), [])  # not joinable before its player dials
+        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.8'), (404, ''))  # bob has no race: an ordinary call
+        # alice's bridge asks from its own address; an emulator helper from this host names its player
+        self.assertEqual(self.hub.dial('10.0.0.7', '192.168.1.16'), '0')
+        self.assertIn('is waiting for a race', self.read(a))
+        (race_id, _), = self.hub.open_races('daytona')
+        self.assertIsNone(self.hub.join_race('10.0.0.7', race_id))  # not your own race
+        self.assertIsNone(self.hub.join_race('10.0.0.8', race_id + 1))
+        self.assertEqual(self.hub.join_race('10.0.0.8', race_id), 'a player')
+        code, page = self.get('/netlink/lobby/daytona/index.html')
+        self.assertIn('Open a race', page)
+        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.8'), (200, '#192*168*1*16#'))
+        self.assertEqual(self.hub.open_races('daytona'), [])  # taken
+        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.8'), (404, ''))  # once only
+        self.assertEqual(self.hub.dial('10.0.0.7', '192.168.1.16', host_only=True), '0')  # its call is on the way
+        self.assertEqual(self.get('/netlink/done?ip=10.0.0.7'), (200, 'ok'))
+        self.assertIsNone(self.hub.dial('10.0.0.7', '192.168.1.16', host_only=True))
+        # an emulator on this host waits: others reach it at the zone's address
+        self.hub.create_race('192.168.168.2', 'daytona')
+        self.assertEqual(self.get('/netlink/dial?ip=192.168.168.2'), (200, '0'))
+        (race_id, _), = self.hub.open_races('daytona')
+        self.hub.join_race('10.0.0.9', race_id)
+        self.assertEqual(self.hub.dial('10.0.0.9', '10.0.0.9'), '#10*0*0*5#')
+        code, page = self.get('/netlink/lobby/daytona/create')
+        self.assertIn('mpathlaunch="8"', page)  # the race opener waits
+        # an emulator's helper polls; a join is never consumed by it
+        self.assertEqual(self.get('/netlink/wait?ip=127.0.0.1'), (200, '0'))
+        self.assertEqual(self.get('/netlink/wait?ip=127.0.0.1'), (200, '0'))
+        (race_id, _), = self.hub.open_races('daytona')
+        self.hub.join_race('10.0.0.3', race_id)
+        self.assertIsNone(self.hub.dial('10.0.0.3', '10.0.0.3', host_only=True))
+        self.assertEqual(self.hub.dial('10.0.0.3', '10.0.0.3'), '#10*0*0*5#')
+        self.assertIn('That race is gone', self.get('/netlink/lobby/daytona/join?race=99')[1])
+
     def test_login_list_join_chat(self):
         a, ra = self.login('alice')
         self.assertIn(' 001 alice ', ra)
@@ -91,7 +130,7 @@ class Zone(unittest.TestCase):
         self.read(a)  # before bob joins: a JOIN is only announced to who is already in the room
         b.sendall(b'JOIN #daytona\r\nNAMES #daytona\r\n')
         ra, rb = self.read(a), self.read(b)
-        self.assertIn(':bob!bob@netlink JOIN :#daytona', ra)
+        self.assertIn(':bob!bob@netlink JOIN #daytona', ra)
         self.assertIn(' 353 bob = #daytona :alice bob', rb)
         self.assertIn(' 366 bob #daytona :End of /NAMES list', rb)
 
@@ -110,6 +149,29 @@ class Zone(unittest.TestCase):
         self.assertIn(':alice!alice@netlink QUIT :Quit', self.read(b))
         b.sendall(b'LIST\r\n')
         self.assertIn(' 322 robert #daytona 1 :', self.read(b))
+
+    def test_null_join_goes_to_the_lobby_room(self):
+        # The PlanetWeb browser sends JOIN (null) when its link names no room: it lands in the room of the lobby
+        # page it last loaded from that address, else in the first room.
+        self.get('/netlink/lobby/rally/index.html')
+        a, _ = self.login('alice')
+        a.sendall(b'JOIN (null)\r\n')
+        ra = self.read(a)
+        self.assertIn(':alice!alice@netlink JOIN #rally', ra)
+        self.assertIn(' 353 alice = #rally :alice', ra)
+        a.sendall(b'NAMES  \r\n')  # what the browser asks next, with no room
+        ra = self.read(a)
+        self.assertIn(' 353 alice = #rally :alice', ra)
+        self.assertIn(' 366 alice #rally :End of /NAMES list', ra)
+        c, _ = self.login('carol')
+        c.sendall(b'JOIN #rally\r\n')
+        self.read(c)
+        a.sendall(b'PRIVMSG   :hi\r\n')  # what the browser sends: no room name
+        self.assertIn(':alice!alice@netlink PRIVMSG #rally :hi', self.read(c))
+        self.hub.last_game.clear()
+        b, _ = self.login('bob')
+        b.sendall(b'JOIN (null)\r\n')
+        self.assertIn(':bob!bob@netlink JOIN #daytona', self.read(b))
 
     def test_rooms_come_and_go(self):
         a, _ = self.login('alice')
