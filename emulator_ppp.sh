@@ -1,15 +1,14 @@
 #!/bin/sh
 # Dial-up for an emulated Saturn: what ESP-SaturnModem-bridge is for a real Saturn, for an emulator's NetLink
 # modem that calls over TCP (Kronos: cartridge Netlink, modem IP 127.0.0.1, port 2323). Each call is a NetLink
-# Zone race (emulator_modem.py tunnels it to the opponent) or an internet call: PPP, where the Saturn gets
+# Zone game (emulator_modem.py relays it through the zone) or an internet call: PPP, where the Saturn gets
 # 192.168.168.2 and www.sega.com points at this PC, whose port 80 goes to the NetLink Zone lobby on $ZONE_HTTP.
 # Other names resolve as usual, but there is no NAT: the Saturn reaches this PC, not the internet.
 #
-#     sudo sh emulator_ppp.sh            # Ctrl-C undoes everything
+#     sudo sh emulator_ppp.sh            # Ctrl-C undoes everything; more arguments go to emulator_modem.py
 #
-# Needs pppd, dnsmasq, iptables and python3. While it runs, the firewall lets other players reach a race this
-# PC waits for: TCP 65432 and UDP 20001-20002. Start it before the emulator: the emulator also listens on its modem
-# port for incoming calls, and only says "dialing out only" when this already holds it.
+# Needs pppd, dnsmasq, iptables and python3. While it runs, the firewall lets other players reach a direct game
+# this PC waits for (the bridge's "0" code): TCP 65432 and UDP 20001-20002.
 set -eu
 PORT=${PORT:-2323}
 ZONE_HTTP=${ZONE_HTTP:-8080}
@@ -41,4 +40,4 @@ DNS=$!
 trap cleanup EXIT INT TERM
 
 python3 "$(dirname "$0")/emulator_modem.py" --port "$PORT" --zone "http://127.0.0.1:$ZONE_HTTP" \
-    --local $LOCAL --peer $PEER
+    --local $LOCAL --peer $PEER "$@"

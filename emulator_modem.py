@@ -2,13 +2,11 @@
 """The far end of an emulated Saturn's modem: what ESP-SaturnModem-bridge is for a real Saturn.
 
 The emulator's NetLink modem connects here over TCP for every call (Kronos: cartridge Netlink, modem IP
-127.0.0.1, port 2323). Each call asks NetLink Zone whether its player joined a race:
-- a race: the call becomes a NetLink game tunnel, the NetLink Revival protocol the bridge and DreamPi use
-  (TCP 65432 "readyip"/"g2gip", then the modem bytes over UDP 20001/20002);
-- otherwise: an internet call, PPP served by pppd.
-When its player opened a race (the game waits for a call), the helper waits for the opponent's call, then
-rings the emulator: it connects to the emulator's answering port (Kronos: the modem port + 1 when this
-helper holds the modem port), and the game answers.
+127.0.0.1, port 2323), and first sends the number dialed: "DIAL <number>\r\n". NetLink Zone says what it is:
+- a game ID: a game call, relayed by the zone (UDP "HELLO <token>" to its relay until "MATCH", then the modem
+  bytes in the NetLink Revival packet format the bridge and DreamPi use);
+- otherwise an internet call, PPP served by pppd, unless the number is one of the bridge's direct game codes:
+  "0" waits for an opponent on TCP 65432, "#a*b*c*d#" calls one there (then UDP 20001/20002).
 
 Run by emulator_ppp.sh, as root for pppd. Standard library only.
 """
@@ -16,8 +14,9 @@ import argparse
 import select
 import socket
 import subprocess
-import threading
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 DATA_SPLIT, PACKET_SPLIT = b'<dataSplit>', b'<packetSplit>'
@@ -68,20 +67,13 @@ def hung_up(modem):
     return bool(r) and not modem.recv(4096)
 
 
-def wait_opponent(modem, timeout=120, still_open=None):
-    """Waits for the caller's "readyip" on TCP 65432; returns its UDP address, or None. modem: the call to
-    watch for a hang-up, or None when the game waits on its own; then still_open() says, every 5 s, whether to
-    keep waiting, instead of the timeout."""
+def wait_opponent(modem, timeout=120):
+    """Waits for the caller's "readyip" on TCP 65432; returns its UDP address, or None."""
     with socket.create_server(('', GAME_PORT)) as srv:
         end = time.time() + timeout
-        checked = time.time()
-        while still_open or time.time() < end:
-            if modem and hung_up(modem):
+        while time.time() < end:
+            if hung_up(modem):
                 return None
-            if still_open and time.time() - checked >= 5:
-                checked = time.time()
-                if not still_open():
-                    return None
             r, _, _ = select.select([srv], [], [], 1)
             if not r:
                 continue
@@ -114,11 +106,25 @@ def call_opponent(modem, host):
     return None
 
 
-def exchange(modem, peer, port):
-    """netlink.py sender/listener: modem bytes <-> UDP until either side goes away."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
-        u.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 184)  # DSCP EF, like netlink.py
-        u.bind(('', port))
+TRACE = None  # --trace: a file getting every byte of a race
+
+
+def trace(what, data=b''):
+    if TRACE:
+        TRACE.write(f'{time.time():.3f} {what} {data.hex(" ")}\n')
+        TRACE.flush()
+
+
+def game_socket(port=0):
+    u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 184)  # DSCP EF, like netlink.py
+    u.bind(('', port))
+    return u
+
+
+def exchange(modem, peer, u):
+    """netlink.py sender/listener: modem bytes <-> UDP socket u until either side goes away."""
+    with u:
         u.sendto(b'OPEN_SHIRO', peer)  # opens our NAT towards the opponent
         packer, next_seq = Packer(), 0
         last_ping = last_heard = time.time()
@@ -128,6 +134,7 @@ def exchange(modem, peer, port):
                 data = modem.recv(4096)
                 if not data:
                     return 'hung up'
+                trace('emu>', data)
                 for i in range(0, len(data), PAYLOAD):
                     pkt = packer.pack(data[i:i + PAYLOAD])
                     u.sendto(pkt, peer)
@@ -139,7 +146,13 @@ def exchange(modem, peer, port):
                     if pkt == b'PING_SHIRO':
                         u.sendto(b'PONG_SHIRO', peer)
                     elif pkt not in (b'PONG_SHIRO', b'OPEN_SHIRO'):
+                        seqs = [int(q) for _, _, q in (c.rpartition(DATA_SPLIT) for c in pkt.split(PACKET_SPLIT))
+                                if q.isdigit()]
+                        if seqs and min(seqs) > next_seq:  # more lost in a row than a packet replays
+                            log(f'race: {min(seqs) - next_seq} chunks from the opponent lost')
+                            trace(f'lost {min(seqs) - next_seq}')
                         out, next_seq = unpack(pkt, next_seq)
+                        trace('opp>', out)
                         modem.sendall(out)
             if time.time() - last_ping >= 1:
                 u.sendto(b'PING_SHIRO', peer)
@@ -149,57 +162,78 @@ def exchange(modem, peer, port):
 
 
 def race(modem, code):
-    """Plays the race call the zone gave: "0" waits for the opponent, "#a*b*c*d#" calls it."""
-    if code == '0':
-        log('race: waiting up to 2 min for the opponent on TCP 65432')
+    """A direct game call, as the bridge's dial codes: "0" waits for the opponent, "#a*b*c*d#" calls it."""
+    if code in ('0', '00'):
+        log('direct game: waiting up to 2 min for the opponent on TCP 65432')
         peer, port = wait_opponent(modem), 20001
-        if peer:
-            modem.sendall(b'RING\r\nCONNECT\r\n')  # what netlink.py tells the waiting Saturn
     else:
         host = '.'.join(code.strip('#').split('*'))
-        log(f'race: calling {host}')
+        log(f'direct game: calling {host}')
         peer, port = call_opponent(modem, host), 20002
     if not peer:
-        log('race: no opponent')
+        log('direct game: no opponent')
         return
-    log(f'race: playing with {peer[0]}')
-    log(f'race ended: {exchange(modem, peer, port)}')
+    log(f'direct game: playing with {peer[0]}')
+    log(f'game ended: {exchange(modem, peer, game_socket(port))}')
 
 
-def host(a):
-    """While no call is up the game may be waiting for one: asks the zone every 2 s whether its player opened a
-    race, waits for the opponent, then rings the emulator and tunnels the call."""
-    while True:
-        time.sleep(2)
-        if ask_zone(a.zone, a.peer, 'wait') != '0':
-            continue
-        try:
-            log('race: your player waits; waiting for the opponent on TCP 65432 while the race is open')
-            peer = wait_opponent(None, still_open=lambda: ask_zone(a.zone, a.peer, 'wait') == '0')
-            if not peer:
-                log('race: closed with no opponent')
-                continue
-            ask_zone(a.zone, a.peer, 'done')
-            log(f'race: {peer[0]} calls, ringing the emulator on 127.0.0.1:{a.answer_port}')
-            with socket.create_connection(('127.0.0.1', a.answer_port), timeout=5) as game:
-                game.settimeout(None)
-                log(f'race ended: {exchange(game, peer, 20001)}')
-        except OSError as e:
-            log(f'race ended: {e}')
+def relayed(modem, relay, token, timeout=120):
+    """A game call the zone relays: HELLO every second until the opponent is there too, then the game."""
+    u = game_socket()
+    last, end = 0, time.time() + timeout
+    log(f'game: waiting for the opponent on the zone relay {relay[0]}:{relay[1]}')
+    while time.time() < end:
+        if hung_up(modem):
+            u.close()
+            return log('game: the emulator hung up')
+        if time.time() - last >= 1:
+            u.sendto(b'HELLO ' + token.encode(), relay)
+            last = time.time()
+        r, _, _ = select.select([u], [], [], 0.2)
+        if r and u.recvfrom(2048) == (b'MATCH', relay):
+            log('game: opponent there, playing')
+            return log(f'game ended: {exchange(modem, relay, u)}')
+    u.close()
+    log('game: no opponent within 2 min')
 
 
-def ask_zone(zone, player, what='dial'):
+def read_dial(modem):
+    """The "DIAL <number>" line the emulator sends first, or None (an emulator that doesn't)."""
+    modem.settimeout(1)
     try:
-        with urllib.request.urlopen(f'{zone}/netlink/{what}?ip={player}', timeout=3) as f:
-            return f.read().decode().strip()
-    except (OSError, ValueError):  # 404: no race; the zone is down; a bad --zone
+        head = modem.recv(64, socket.MSG_PEEK)
+    except socket.timeout:
         return None
+    finally:
+        modem.settimeout(None)
+    end = head.find(b'\r\n')
+    if not head.startswith(b'DIAL ') or end < 0:
+        return None
+    modem.recv(end + 2)
+    return head[5:end].decode('ascii', 'replace')
+
+
+def ask_zone(zone, player, number):
+    """What the zone says of a call to number: "relay <port> <token>", or None (not a game; or no zone)."""
+    q = urllib.parse.urlencode({'ip': player, 'number': number})
+    try:
+        with urllib.request.urlopen(f'{zone}/netlink/dial?{q}', timeout=3) as f:
+            return f.read().decode().strip()
+    except urllib.error.HTTPError as e:  # 404: not a game
+        e.close()
+    except (OSError, ValueError):  # the zone is down; a bad --zone
+        pass
+    return None
 
 
 def serve(modem, a):
-    code = ask_zone(a.zone, a.peer)
-    if code == '0' or (code or '').startswith('#'):
-        race(modem, code)
+    number = read_dial(modem)
+    log(f'call to {number!r}')
+    answer = (ask_zone(a.zone, a.peer, number) or '').split() if number is not None else []  # '': empty box
+    if len(answer) == 3 and answer[0] == 'relay' and answer[1].isdigit():
+        relayed(modem, (socket.gethostbyname(urllib.parse.urlsplit(a.zone).hostname), int(answer[1])), answer[2])
+    elif number in ('0', '00') or (number or '').startswith('#') and number.endswith('#') and '*' in number:
+        race(modem, number)
     else:
         log('internet call: PPP')
         subprocess.run(['pppd', 'notty', 'nodetach', 'local', 'noauth', f'{a.local}:{a.peer}', 'ms-dns', a.local,
@@ -208,15 +242,16 @@ def serve(modem, a):
 
 
 def main():
+    global TRACE
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--port', type=int, default=2323, help="the emulator's modem port")
     p.add_argument('--zone', default='http://127.0.0.1:8080', help='NetLink Zone web address')
     p.add_argument('--local', default='192.168.168.1', help="this PC's PPP address")
     p.add_argument('--peer', default='192.168.168.2', help="the emulated Saturn's PPP address")
-    p.add_argument('--answer-port', type=int, help="where the emulator answers calls (default: --port + 1)")
+    p.add_argument('--trace', help='append every byte of each race to this file, with timestamps')
     a = p.parse_args()
-    a.answer_port = a.answer_port or a.port + 1
-    threading.Thread(target=host, args=(a,), daemon=True).start()
+    if a.trace:
+        TRACE = open(a.trace, 'a')
     with socket.create_server(('127.0.0.1', a.port)) as srv:
         log(f"waiting for the emulator's modem on 127.0.0.1:{a.port}")
         while True:

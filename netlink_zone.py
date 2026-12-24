@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """NetLink Zone: a community stand-in for the online lobby of Sega Saturn NetLink games.
 
-The games' browser loads http://www.sega.com/netlink/lobby/<game>/index.html (send that name here with a DNS
-override, e.g. the ESP-SaturnModem-bridge's dns_override) and chats on an IRC server: PASS/NICK/USER, waits
-for the user MODE line, LIST for the room page, JOIN/NAMES, PRIVMSG. Players then race with a direct modem call
-(the page's Dial / Wait links), which the bridge tunnels.
+The games' browser loads http://www.sega.com/netlink/lobby/<game>/index.html (the ESP-SaturnModem-bridge sends
+www.sega.com here when its netlink_zone is set): the path names the game, and any other page gets the list of
+lobbies. The chat is an IRC server: PASS/NICK/USER, waits for the user MODE line, LIST for the room page,
+JOIN/NAMES, PRIVMSG.
 
-Races: one player opens a race on the lobby page, another joins it; both then start the game's Dial screen. The
-modem side (the bridge for a Saturn, emulator_modem.py for an emulator) asks GET /netlink/dial what that call is:
-"0" (wait for the opponent) or "#a*b*c*d#" (call the waiting player at a.b.c.d), as the bridge's dial codes.
+Games: one player opens a game on the lobby page and gets a game ID; both players then start the game's Dial
+screen and dial that ID. The modem side (the bridge for a Saturn, emulator_modem.py for an emulator) asks
+GET /netlink/dial?number=<what was dialed> what the call is: "relay <UDP port> <token>" for a game, or 404 for an
+ordinary call. Each side then sends "HELLO <token>" to the relay port; once both are there the relay answers
+"MATCH" and forwards every datagram to the other side. Players never reach each other directly.
 
     python3 netlink_zone.py --ip <this server's public IPv4>      # HTTP on 80 needs root or CAP_NET_BIND_SERVICE
 
@@ -18,6 +20,7 @@ import argparse
 import html
 import ipaddress
 import re
+import secrets
 import socket
 import socketserver
 import threading
@@ -30,8 +33,9 @@ GAME = re.compile(r'[a-z0-9_-]{1,16}')  # lobby path: /netlink/lobby/<game>/
 NICK = re.compile(r'[A-Za-z\[\]\\`_^{|}][A-Za-z0-9\[\]\\`_^{|}-]{0,15}')
 ROOM = re.compile(r'[#&][^\x00\x07\r\n ,:]{1,31}')
 MAX_LINE = 512  # RFC 1459, CR LF included
-RACE_OPEN = 300  # seconds an opened race has for its player to start dialing
-RACE_WAIT = 300  # seconds a waiting race stays open: joinable, then until its opponent's call arrives
+GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
+CALL_WAIT = 120  # seconds a dialed call waits on the relay for its opponent
+RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
 PING_AFTER = 120  # seconds of silence before the server pings; as long again without an answer drops the client
 
 log_lock = threading.Lock()
@@ -58,80 +62,110 @@ class Hub:
         self.first_room = rooms[0] if rooms else '#lobby'
         self.last_game = {}  # client IP -> game of the lobby page it last loaded
         self.rooms = {r.lower(): {'name': r, 'members': set(), 'topic': 'NetLink Zone'} for r in rooms}
-        self.races = {}  # host IP -> {'id', 'game', 'nick', 'at', 'addr': reachable IP once its player dialed}
-        self.joins = {}  # joiner IP -> (race id, time)
-        self.race_ids = 0
+        self.games = {}  # game ID (4 digits) -> {'game', 'nick', 'at', 'calls': {player: token}}
+        self.tokens = {}  # relay token -> {'id': game ID, 'player', 'at', 'addr': its UDP address once it said HELLO}
+        self.pairs = {}  # UDP address -> [the other side's address, time of the last datagram]
+        self.pending = {}  # player -> (game ID, time): the game whose page it opened last
 
-    # -- races; ip is the player's address as the zone sees it (its bridge, or an emulator's PPP address)
+    # -- games: a player is who dials, as the zone sees it (its bridge, or an emulator's PPP address)
 
     def nick_of(self, ip):  # lock held
         return next((c.nick for c in self.nicks.values() if c.ip == ip), 'a player')
 
     def _prune(self, now):  # lock held
-        for ip, r in list(self.races.items()):
-            if now - r['at'] > (RACE_WAIT if r['addr'] else RACE_OPEN):
-                del self.races[ip]
-        for ip, (_, t) in list(self.joins.items()):
-            if now - t > RACE_OPEN:
-                del self.joins[ip]
+        for gid, g in list(self.games.items()):
+            if now - g['at'] > GAME_OPEN:
+                del self.games[gid]
+        for t, c in list(self.tokens.items()):
+            if now - c['at'] > CALL_WAIT:
+                del self.tokens[t]
+        for p, (gid, t) in list(self.pending.items()):
+            if gid not in self.games or now - t > GAME_OPEN:
+                del self.pending[p]
 
-    def create_race(self, ip, game):
+    def expect(self, player, gid):
+        """player opened game gid's page: its next game call is that game, whatever the dial box holds."""
         with self.lock:
-            self.race_ids += 1
-            self.races[ip] = {'id': self.race_ids, 'game': game, 'nick': self.nick_of(ip), 'at': time.time(),
-                              'addr': None, 'taken': False}
-            self.joins.pop(ip, None)
+            self.pending[player] = (gid, time.time())
 
-    def open_races(self, game):
-        """Joinable races of a game: [(id, nick)]. Only those whose player already waits."""
-        with self.lock:
-            self._prune(time.time())
-            return [(r['id'], r['nick']) for r in self.races.values()
-                    if r['game'] == game and r['addr'] and not r['taken']]
-
-    def end_race(self, ip):
-        """The waiting side got its opponent's call."""
-        with self.lock:
-            self.races.pop(ip, None)
-
-    def join_race(self, ip, race_id):
-        """Returns the host's nick, or None if that race is gone."""
+    def create_game(self, ip, game):
+        """A new game ID, 4 digits: short to type on a pad, and no phone number. Returns it."""
         with self.lock:
             self._prune(time.time())
-            host = next((h for h, r in self.races.items() if r['id'] == race_id and r['addr'] and not r['taken']),
-                        None)
-            if host is None or host == ip:
-                return None
-            self.races.pop(ip, None)
-            self.joins[ip] = (race_id, time.time())
-            return self.races[host]['nick']
+            gid = next(g for g in (str(secrets.randbelow(9000) + 1000) for _ in iter(int, 1)) if g not in self.games)
+            nick = self.nick_of(ip)
+            self.games[gid] = {'game': game, 'nick': nick, 'at': time.time(), 'calls': {}}
+            members = set(self.rooms.get('#' + game, {}).get('members', ()))
+        for p in members:  # the browser shows PRIVMSG; NOTICE it may not
+            p.send(f':Zone!zone@netlink PRIVMSG #{game} :{nick} opened game {gid}: join it from the lobby page')
+        return gid
 
-    def dial(self, ip, addr, host_only=False):
-        """What the modem call of player ip is: '0' (wait; addr is how others reach it), '#a*b*c*d#' (call the
-        host), or None (no race: an ordinary call). host_only: an emulator's helper asking whether its player
-        opened a race, while no call is up; it leaves a join alone."""
+    def open_games(self, game):
+        """Games still waiting for a player: [(id, nick)]."""
+        with self.lock:
+            self._prune(time.time())
+            return [(gid, g['nick']) for gid, g in self.games.items() if g['game'] == game and len(g['calls']) < 2]
+
+    def dial(self, player, number):
+        """A call to number: its relay token if number is an open game ID, or anything but a phone number (7 digits
+        or more) from a player with a game pending: whatever the game's dial box holds, even nothing or an old
+        "#a*b*c*d#" code; else None (an ordinary call: the browser dials its full phone number). A player dialing again (the game redials) gets a new
+        token in place of its old one."""
         now = time.time()
         with self.lock:
             self._prune(now)
-            if ip in self.joins and not host_only:
-                race_id = self.joins.pop(ip)[0]
-                host = next((h for h, r in self.races.items() if r['id'] == race_id and r['addr']), None)
-                if host is None:
-                    return None
-                r = self.races[host]
-                r['taken'], r['at'] = True, now  # open until the waiting side gets the call (end_race)
-                return '#' + '*'.join(r['addr'].split('.')) + '#'
-            r = self.races.get(ip)
-            if not r:
+            phone = number.isdigit() and len(number) >= 7
+            if number not in self.games and not phone and player in self.pending:
+                number = self.pending[player][0]
+            g = self.games.get(number)
+            if not g or (len(g['calls']) >= 2 and player not in g['calls']):
                 return None
-            if host_only and r['addr']:
-                return '0'  # already waiting: keeps its time
-            r['addr'], r['at'] = addr, now
-            game, nick = r['game'], r['nick']
-            members = set(self.rooms.get('#' + game, {}).get('members', ()))
-        for p in members:  # the browser shows PRIVMSG; NOTICE it may not
-            p.send(f':Zone!zone@netlink PRIVMSG #{game} :{nick} is waiting for a race: join it from the lobby page')
-        return '0'
+            old = g['calls'].get(player)
+            if old:
+                self.tokens.pop(old, None)
+            token = secrets.token_hex(8)
+            g['calls'][player] = token
+            self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None}
+            return token
+
+    def hello(self, token, addr):
+        """A HELLO on the relay: returns the opponent's address once both sides of the game are there."""
+        now = time.time()
+        with self.lock:
+            c = self.tokens.get(token)
+            if not c:  # a HELLO repeated after the match still gets its MATCH
+                return self.pairs[addr][0] if addr in self.pairs else None
+            old = self.pairs.pop(addr, None)  # a new call from the address of an old one
+            if old:
+                self.pairs.pop(old[0], None)
+            c['addr'], c['at'] = addr, now
+            other = next((o for t, o in self.tokens.items() if t != token and o['id'] == c['id'] and o['addr']), None)
+            if not other:
+                return None
+            self.pairs[addr] = [other['addr'], now]
+            self.pairs[other['addr']] = [addr, now]
+            for t in [t for t, o in self.tokens.items() if o['id'] == c['id']]:
+                self.pending.pop(self.tokens.pop(t)['player'], None)
+            self.games.pop(c['id'], None)  # matched: the ID is used up
+            log(f'RELAY game {c["id"]}: {addr[0]}:{addr[1]} <-> {other["addr"][0]}:{other["addr"][1]}')
+            return other['addr']
+
+    def relay_to(self, addr):
+        """Where a datagram from addr goes, or None."""
+        now = time.time()
+        with self.lock:
+            p = self.pairs.get(addr)
+            if not p:
+                return None
+            if now - p[1] > RELAY_IDLE:  # both directions idle that long: the call is over
+                self.pairs.pop(addr, None)
+                self.pairs.pop(p[0], None)
+                return None
+            p[1] = now
+            other = self.pairs.get(p[0])
+            if other:
+                other[1] = now
+            return p[0]
 
     def members(self, room):
         with self.lock:
@@ -262,7 +296,7 @@ class Client(socketserver.BaseRequestHandler):
                           ('002', f':Your host is {self.hub.name}'), ('003', ':This server was created for the Saturn'),
                           ('004', f'{self.hub.name} netlink-zone i nt'),
                           ('375', f':- {self.hub.name} Message of the day -'),
-                          ('372', ':- Open a race on the lobby page, or join one.'), ('376', ':End of /MOTD command')):
+                          ('372', ':- Open a game on the lobby page, or join one.'), ('376', ':End of /MOTD command')):
             self.reply(num, text)
         self.send(f':{self.nick} MODE {self.nick} :+i')  # the browser waits for ":%s MODE %s" before going on
 
@@ -441,33 +475,34 @@ PAGE = '''<HTML><HEAD><TITLE>{title}</TITLE></HEAD>
 '''
 
 
-def lobby_page(game, ip, irc_port, players, races=(), note=''):
+def lobby_page(game, ip, irc_port, players, games=(), note=''):
     url = chat_links(ip, irc_port, game)[0][0]
-    waiting = ''.join(f'<LI><A HREF="join?race={i}">Race {html.escape(nick)}</A>\n' for i, nick in races)
-    waiting = f'<UL>\n{waiting}</UL>' if waiting else '<P>Nobody is waiting for a race yet.</P>'
+    waiting = ''.join(f'<LI><A HREF="join?id={i}">Race {html.escape(nick)}</A> (game {i})\n' for i, nick in games)
+    waiting = f'<UL>\n{waiting}</UL>' if waiting else '<P>Nobody has opened a game yet.</P>'
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''{note}
-<P>Community NetLink lobby. Open a race and wait for someone to join it, or join one.</P>
-<P><A HREF="create"><FONT SIZE=5>Open a race</FONT></A></P>
+<P>Community NetLink lobby. Open a game and give its ID to your opponent, or join one.</P>
+<P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
 {waiting}
 <P><A HREF="index.html">Refresh</A></P>
 <P><A HREF="{html.escape(url)}"><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
 <P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
 
 
-DIAL = '''<P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Start the race</FONT></A></P>
-<P>On the Dial An Opponent screen:<BR>
-- Saturn with ESP-SaturnModem-bridge: type 1, then press Dial.<BR>
-- Emulator: press Dial, whatever the box holds.</P>
-<P>The lobby works out whom you call.</P>'''
-
-# The game's Wait mode answers when the modem rings: an emulator's helper rings it once the opponent calls. A
-# bridge can't ring a Saturn, so a Saturn joins races instead.
-WAIT = '''<P><A HREF="file://xs028000.exe" mpathlaunch="8"><FONT SIZE=5>Wait for your opponent</FONT></A></P>
-<P>Emulators only: a Saturn on ESP-SaturnModem-bridge can't be rung, so it joins races instead.</P>'''
+def game_page(game, gid, text):
+    """How to start game gid: both players dial its ID, and the zone puts them together."""
+    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
+<P><FONT SIZE=6>Game ID: {gid}</FONT></P>
+<P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Start</FONT></A></P>
+<P>On the Dial An Opponent screen, press Dial: the NetLink Zone knows your game and puts you and your opponent
+together. With an empty box on a Saturn, type any digit but 0 first (the game remembers it). Playing from the
+same network as your opponent? Type {gid} instead.</P>''')
 
 
-def race_page(game, text, start=DIAL):
-    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'<P>{text}</P>\n{start}')
+def games_page(rooms):
+    """For a page request the zone can't tie to a game: the lobbies it has."""
+    links = ''.join(f'<LI><A HREF="/netlink/lobby/{html.escape(r[1:])}/index.html">{html.escape(r[1:])}</A>\n'
+                    for r in rooms)
+    return PAGE.format(title='NetLink Zone', body=f'<P>Pick your game:</P>\n<UL>\n{links}</UL>')
 
 
 def test_page(game, ip, irc_port):
@@ -482,7 +517,7 @@ def test_page(game, ip, irc_port):
 <LI><A HREF="file://xs028000.exe" mpathlaunch="8">Wait (mpathlaunch 8)</A></UL>''')
 
 
-def web_handler(ip, irc_port, hub):
+def web_handler(ip, irc_port, hub, relay_port):
     class Lobby(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.0'
         server_version = 'NetLinkZone'
@@ -495,8 +530,11 @@ def web_handler(ip, irc_port, hub):
             parts = path.split('/')  # '', 'netlink', 'lobby', game, page
             page = parts[4] if len(parts) == 5 else None
             client = self.client_address[0]
-            if path in ('/netlink/dial', '/netlink/wait', '/netlink/done'):
-                return self.dial(client, query, path[9:])
+            if path == '/netlink/dial':
+                return self.dial(client, query)
+            if path in ('/', '/index.html', '/netlink/', '/netlink/index.html', '/netlink/lobby/'):
+                body = games_page(sorted(r['name'] for r in hub.rooms.values() if r['name'].startswith('#')))
+                return self.answer(200, 'text/html', body.encode())
             if parts[1:3] == ['netlink', 'lobby'] and len(parts) in (4, 5) and GAME.fullmatch(parts[3]) and \
                     page in (None, '', 'index.html', 'test.html', 'create', 'join'):
                 game = parts[3]
@@ -506,17 +544,19 @@ def web_handler(ip, irc_port, hub):
                 if page == 'test.html':
                     body = test_page(game, ip, irc_port)
                 elif page == 'create':
-                    hub.create_race(client, game)
-                    log(f'RACE {client} opened a {game} race')
-                    body = race_page(game, 'Your race is open: it shows in the lobby for 5 minutes.', WAIT)
+                    gid = hub.create_game(client, game)
+                    hub.expect(client, gid)
+                    log(f'GAME {client} opened {game} game {gid}')
+                    body = game_page(game, gid, 'Your game is open: give its ID to your opponent.')
                 elif page == 'join':
-                    race = query.get('race', [''])[0]
-                    nick = hub.join_race(client, int(race)) if race.isdigit() else None
-                    log(f'RACE {client} joins race {race}: {"ok" if nick else "gone"}')
-                    body = (race_page(game, f'You race {html.escape(nick)}.') if nick else
-                            lobby_page(game, ip, irc_port, players, hub.open_races(game), '<P>That race is gone.</P>'))
+                    gid = query.get('id', [''])[0]
+                    nick = dict(hub.open_games(game)).get(gid)
+                    if nick:
+                        hub.expect(client, gid)
+                    body = (game_page(game, gid, f'You race {html.escape(nick)}.') if nick else
+                            lobby_page(game, ip, irc_port, players, hub.open_games(game), '<P>That game is gone.</P>'))
                 else:
-                    body = lobby_page(game, ip, irc_port, players, hub.open_races(game))
+                    body = lobby_page(game, ip, irc_port, players, hub.open_games(game))
                 body = body.encode()
                 self.send_response(200)
             else:
@@ -530,26 +570,26 @@ def web_handler(ip, irc_port, hub):
 
         do_HEAD = do_POST = do_GET
 
-        def dial(self, client, query, what):
-            """The modem side asks what a call is. An emulator's helper runs on this host and names its player;
-            /netlink/wait is its question whether its player opened a race, /netlink/done says the call came."""
-            player, addr = client, client
-            if ipaddress.ip_address(client).is_loopback:
-                player, addr = query.get('ip', [client])[0], ip  # others reach this host at ip
-            if what == 'done':
-                hub.end_race(player)
-                code = 'ok'
-                log(f'RACE {player} got its call')
-            else:
-                code = hub.dial(player, addr, what == 'wait')
-                if code or what == 'dial':  # the helper asks every 2 s: only its answers worth reading
-                    log(f'RACE {player} {"waits" if what == "wait" else "dials"}: {code or "no race"}')
-            body = (code or '').encode()
-            self.send_response(200 if code else 404)
-            self.send_header('Content-Type', 'text/plain')
+        def answer(self, code, kind, body):
+            self.send_response(code)
+            self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+
+        def dial(self, client, query):
+            """The modem side asks what a call to ?number= is. An emulator's helper on this host names its
+            player with ?ip=."""
+            player = client
+            if ipaddress.ip_address(client).is_loopback:
+                player = query.get('ip', [client])[0]
+            number = query.get('number', [''])[0]
+            token = hub.dial(player, number) if re.fullmatch(r'[0-9*#]{0,32}', number) else None
+            log(f'CALL {player} dials {number!r}: {"game" if token else "not a game"}')
+            if not token:
+                return self.answer(404, 'text/plain', b'')
+            self.answer(200, 'text/plain', f'relay {relay_port} {token}'.encode())
 
         def log_message(self, *args):  # logged in do_GET
             pass
@@ -566,17 +606,37 @@ def lan_ip():
         return s.getsockname()[0]
 
 
-def start(ip, http_port, irc_port, hub, host='0.0.0.0'):
-    """Starts both servers in background threads; returns them (port 0 picks a free port)."""
+def relay(sock, hub):
+    """The game relay: HELLO <token> pairs the two calls of a game, then each datagram goes to the other side."""
+    while True:
+        try:
+            data, addr = sock.recvfrom(2048)
+        except OSError:
+            return  # closed
+        if data.startswith(b'HELLO '):
+            if hub.hello(data[6:].decode('ascii', 'replace').strip(), addr):
+                sock.sendto(b'MATCH', addr)
+            continue
+        to = hub.relay_to(addr)
+        if to:
+            sock.sendto(data, to)
+
+
+def start(ip, http_port, irc_port, hub, host='0.0.0.0', relay_port=20000):
+    """Starts the servers in background threads; returns (web, irc, relay socket) (port 0 picks a free port)."""
     socketserver.ThreadingTCPServer.allow_reuse_address = True
     socketserver.ThreadingTCPServer.daemon_threads = True
     irc = socketserver.ThreadingTCPServer((host, irc_port), Client)
     irc.hub = hub
-    web = ThreadingHTTPServer((host, http_port), web_handler(ip, irc.server_address[1], hub))
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 184)  # DSCP EF, as the players send
+    udp.bind((host, relay_port))
+    web = ThreadingHTTPServer((host, http_port), web_handler(ip, irc.server_address[1], hub, udp.getsockname()[1]))
     web.daemon_threads = True
     for s in (irc, web):
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    return web, irc
+    threading.Thread(target=relay, args=(udp, hub), daemon=True).start()
+    return web, irc, udp
 
 
 def main():
@@ -584,6 +644,7 @@ def main():
     p.add_argument('--ip', help="this server's IPv4 address as the Saturn reaches it (default: the LAN address)")
     p.add_argument('--http-port', type=int, default=80)
     p.add_argument('--irc-port', type=int, default=6667)
+    p.add_argument('--relay-port', type=int, default=20000, help='UDP port of the game relay')
     p.add_argument('--rooms', default='#daytona,#segarally,#bomberman', help='rooms always listed, comma separated')
     p.add_argument('--max-clients', type=int, default=200)
     p.add_argument('--max-per-ip', type=int, default=4)
@@ -595,11 +656,11 @@ def main():
     if bad:
         p.error(f'bad room name(s): {" ".join(bad)}')
     hub = Hub(rooms, max_clients=a.max_clients, max_per_ip=a.max_per_ip, verbose=a.verbose)
-    web, irc = start(ip, a.http_port, a.irc_port, hub)
-    log(f'Lobby: http://{ip}:{a.http_port}/netlink/lobby/<game>/index.html   IRC: {ip}:{a.irc_port}')
+    start(ip, a.http_port, a.irc_port, hub, relay_port=a.relay_port)
+    log(f'Lobby: http://{ip}:{a.http_port}/netlink/lobby/<game>/index.html   IRC: {ip}:{a.irc_port}   '
+        f'game relay: UDP {a.relay_port}')
     site = ip if a.http_port == 80 else f'{ip}:{a.http_port}'
-    override = f'www.sega.com={ip}' if a.http_port == 80 else f'http://www.sega.com=http://{site}'
-    log(f'Bridge config.json: "dns_override": ["{override}"], "netlink_zone": "http://{site}"')
+    log(f'Bridge config.json: "netlink_zone": "http://{site}"')
     try:
         while True:
             time.sleep(3600)

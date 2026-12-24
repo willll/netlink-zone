@@ -18,7 +18,7 @@ class Zone(unittest.TestCase):
         self._redirect = redirect_stdout(self.out)
         self._redirect.__enter__()
         self.hub = nz.Hub(['#daytona'], max_per_ip=3)
-        self.web, self.irc = nz.start('10.0.0.5', 0, 0, self.hub, host='127.0.0.1')
+        self.web, self.irc, self.relay = nz.start('10.0.0.5', 0, 0, self.hub, host='127.0.0.1', relay_port=0)
         self.socks = []
 
     def tearDown(self):
@@ -27,6 +27,7 @@ class Zone(unittest.TestCase):
         for s in (self.web, self.irc):
             s.shutdown()
             s.server_close()
+        self.relay.close()
         self._redirect.__exit__(None, None, None)
 
     def get(self, path):
@@ -70,48 +71,67 @@ class Zone(unittest.TestCase):
         code, page = self.get('/netlink/lobby/daytona/test.html')
         self.assertIn('mpathlaunch="7"', page)
         self.assertIn('pwchat://#daytona', page)
-        for bad in ('/', '/netlink/lobby/', '/netlink/lobby/<b>/', '/netlink/lobby/daytona/x.html', '/etc/passwd'):
+        self.assertIn('/netlink/lobby/daytona/index.html', self.get('/')[1])  # a page that names no game
+        for bad in ('/netlink/lobby/<b>/', '/netlink/lobby/daytona/x.html', '/etc/passwd'):
             self.assertEqual(self.get(bad)[0], 404, bad)
         self.assertIn(SATURN_UA, self.out.getvalue())
 
-    def test_race(self):
+    def test_game(self):
         a, _ = self.login('alice')
         a.sendall(b'JOIN #daytona\r\n')
         self.read(a)
-        self.hub.create_race('10.0.0.7', 'daytona')  # the lobby page's "Open a race", from alice's bridge
-        self.assertEqual(self.hub.open_races('daytona'), [])  # not joinable before its player dials
-        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.8'), (404, ''))  # bob has no race: an ordinary call
-        # alice's bridge asks from its own address; an emulator helper from this host names its player
-        self.assertEqual(self.hub.dial('10.0.0.7', '192.168.1.16'), '0')
-        self.assertIn('is waiting for a race', self.read(a))
-        (race_id, _), = self.hub.open_races('daytona')
-        self.assertIsNone(self.hub.join_race('10.0.0.7', race_id))  # not your own race
-        self.assertIsNone(self.hub.join_race('10.0.0.8', race_id + 1))
-        self.assertEqual(self.hub.join_race('10.0.0.8', race_id), 'a player')
-        code, page = self.get('/netlink/lobby/daytona/index.html')
-        self.assertIn('Open a race', page)
-        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.8'), (200, '#192*168*1*16#'))
-        self.assertEqual(self.hub.open_races('daytona'), [])  # taken
-        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.8'), (404, ''))  # once only
-        self.assertEqual(self.hub.dial('10.0.0.7', '192.168.1.16', host_only=True), '0')  # its call is on the way
-        self.assertEqual(self.get('/netlink/done?ip=10.0.0.7'), (200, 'ok'))
-        self.assertIsNone(self.hub.dial('10.0.0.7', '192.168.1.16', host_only=True))
-        # an emulator on this host waits: others reach it at the zone's address
-        self.hub.create_race('192.168.168.2', 'daytona')
-        self.assertEqual(self.get('/netlink/dial?ip=192.168.168.2'), (200, '0'))
-        (race_id, _), = self.hub.open_races('daytona')
-        self.hub.join_race('10.0.0.9', race_id)
-        self.assertEqual(self.hub.dial('10.0.0.9', '10.0.0.9'), '#10*0*0*5#')
-        code, page = self.get('/netlink/lobby/daytona/create')
-        self.assertIn('mpathlaunch="8"', page)  # the race opener waits
-        # an emulator's helper polls; a join is never consumed by it
-        self.assertEqual(self.get('/netlink/wait?ip=127.0.0.1'), (200, '0'))
-        self.assertEqual(self.get('/netlink/wait?ip=127.0.0.1'), (200, '0'))
-        (race_id, _), = self.hub.open_races('daytona')
-        self.hub.join_race('10.0.0.3', race_id)
-        self.assertIsNone(self.hub.dial('10.0.0.3', '10.0.0.3', host_only=True))
-        self.assertEqual(self.hub.dial('10.0.0.3', '10.0.0.3'), '#10*0*0*5#')
-        self.assertIn('That race is gone', self.get('/netlink/lobby/daytona/join?race=99')[1])
+        code, page = self.get('/netlink/lobby/daytona/create')  # the lobby page's "Open a game"
+        gid = page.split('Game ID: ')[1][:4]
+        self.assertTrue(gid.isdigit() and gid[0] != '0', gid)
+        self.assertIn('mpathlaunch="7"', page)
+        self.assertIn(f'opened game {gid}', self.read(a))
+        self.assertIn(f'join?id={gid}', self.get('/netlink/lobby/daytona/index.html')[1])
+        self.assertIn(f'Game ID: {gid}', self.get(f'/netlink/lobby/daytona/join?id={gid}')[1])
+        self.assertIn('That game is gone', self.get('/netlink/lobby/daytona/join?id=0000')[1])
+        self.assertEqual(self.get('/netlink/dial?number=1111111'), (404, ''))  # the ISP: an ordinary call
+        self.assertEqual(self.get('/netlink/dial?ip=10.0.0.3'), (404, ''))  # no number, no page opened
+        # alice's bridge dials the ID, then an emulator on this host (its helper names its player)
+        code, r1 = self.get(f'/netlink/dial?number={gid}')
+        self.assertEqual((code, r1.split()[:2]), (200, ['relay', str(self.relay.getsockname()[1])]))
+        code, r2 = self.get(f'/netlink/dial?number={gid}&ip=192.168.168.2')
+        self.assertEqual(code, 200)
+        self.assertNotIn(f'join?id={gid}', self.get('/netlink/lobby/daytona/index.html')[1])  # full
+        self.assertIsNone(self.hub.dial('10.0.0.9', gid))  # a third player
+        # the relay: nothing passes before the match, then everything both ways
+        relay = ('127.0.0.1', self.relay.getsockname()[1])
+        u1, u2 = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+        for u in (u1, u2):
+            u.bind(('127.0.0.1', 0))
+            u.settimeout(2)
+            self.socks.append(u)
+        u1.sendto(b'HELLO ' + r1.split()[2].encode(), relay)
+        u1.sendto(b'early', relay)
+        u2.sendto(b'HELLO ' + r2.split()[2].encode(), relay)
+        self.assertEqual(u2.recv(64), b'MATCH')
+        u1.sendto(b'HELLO ' + r1.split()[2].encode(), relay)  # u1 asks again, as it does every second
+        self.assertEqual(u1.recv(64), b'MATCH')
+        u1.sendto(b'from 1', relay)
+        self.assertEqual(u2.recv(64), b'from 1')
+        u2.sendto(b'from 2', relay)
+        self.assertEqual(u1.recv(64), b'from 2')
+        self.assertEqual(self.get(f'/netlink/dial?number={gid}'), (404, ''))  # matched: the ID is used up
+        # whoever opened a game's page needn't type its ID: a short number, or none, is that game
+        code, page = self.get('/netlink/lobby/daytona/create')  # from 127.0.0.1, as the zone sees this test
+        gid = page.split('Game ID: ')[1][:4]
+        self.assertEqual(self.get('/netlink/dial?number=1111111&ip=127.0.0.1')[0], 404)  # the browser's ISP
+        self.assertEqual(self.get('/netlink/dial?number=1&ip=127.0.0.1')[0], 200)
+        self.assertEqual(self.get('/netlink/dial?number=%231*2*3*4%23&ip=127.0.0.1')[0], 200)  # an old code
+        self.assertEqual(self.get('/netlink/dial?number=&ip=10.0.0.4')[0], 404)  # no page opened: no game
+        self.get(f'/netlink/lobby/daytona/join?id={gid}')
+        self.assertEqual(self.hub.pending['127.0.0.1'][0], gid)
+        self.assertIsNotNone(self.hub.dial('10.0.0.4', gid))  # typed: works without the page
+                # a player dialing again replaces its own call, it doesn't fill the game
+        gid = self.hub.create_game('10.0.0.7', 'daytona')
+        t1 = self.hub.dial('10.0.0.7', gid)
+        t2 = self.hub.dial('10.0.0.7', gid)
+        self.assertNotEqual(t1, t2)
+        self.assertEqual(self.hub.open_games('daytona'), [(gid, 'a player')])
+        self.assertIsNone(self.hub.hello(t1, ('10.0.0.7', 1)))
 
     def test_login_list_join_chat(self):
         a, ra = self.login('alice')

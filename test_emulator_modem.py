@@ -1,10 +1,13 @@
 """python3 -m unittest -v test_emulator_modem   (uses local ports 65432, 20001 and 20002)"""
+import io
 import socket
 import threading
 import time
 import unittest
+from contextlib import redirect_stdout
 
 import emulator_modem as em
+import netlink_zone as nz
 
 
 class Packets(unittest.TestCase):
@@ -32,7 +35,7 @@ class Race(unittest.TestCase):
         threading.Timer(0.5, threads[1].start).start()  # the host waits first
         host_emu.settimeout(10)
         join_emu.settimeout(10)
-        self.assertEqual(host_emu.recv(64), b'RING\r\nCONNECT\r\n')
+        time.sleep(1)  # the handshake: bytes sent before it are dropped
         host_emu.sendall(b'hello from the host')
         self.assertEqual(join_emu.recv(64), b'hello from the host')
         join_emu.sendall(b'x' * 300)  # more than one chunk
@@ -49,48 +52,46 @@ class Race(unittest.TestCase):
         join_modem.close()
 
 
-def ports_free(timeout=3):
-    end = time.time() + timeout
-    while time.time() < end:
+class Relayed(unittest.TestCase):
+    def test_two_emulators_dial_one_game(self):
+        """Both players dial the game ID; the zone pairs them and relays the bytes. Others are internet calls."""
+        hub = nz.Hub(['#daytona'])
+        with redirect_stdout(io.StringIO()):
+            web, irc, relay = nz.start('127.0.0.1', 0, 0, hub, host='127.0.0.1', relay_port=0)
         try:
-            for port in (20001, 20002):
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
-                    u.bind(('', port))
-            return
-        except OSError:
-            time.sleep(0.1)
-    raise AssertionError('UDP 20001/20002 still in use')
-
-
-class Host(unittest.TestCase):
-    def test_ring_the_emulator(self):
-        """The player opened a race: an opponent's call rings the emulator's answering port and is tunneled."""
-        answer = socket.create_server(('127.0.0.1', 0))
-        a = type('Args', (), {'zone': 'zone', 'peer': '192.168.168.2', 'answer_port': answer.getsockname()[1]})
-        asked = []
-        real_ask = em.ask_zone
-        # the race stays open until the helper reports the call
-        em.ask_zone = lambda zone, player, what='dial': asked.append(what) or (None if 'done' in asked else '0')
-        try:
-            threading.Thread(target=em.host, args=(a,), daemon=True).start()
-            caller_emu, caller_modem = socket.socketpair()
-            threading.Timer(8, em.race, args=(caller_modem, '#127*0*0*1#')).start()  # past a still-open check
-            answer.settimeout(15)
-            game, _ = answer.accept()  # the ring
-            game.settimeout(10)
-            caller_emu.settimeout(10)
-            caller_emu.sendall(b'from the caller')
-            self.assertEqual(game.recv(64), b'from the caller')
-            game.sendall(b'from the waiting game')
-            self.assertEqual(caller_emu.recv(64), b'from the waiting game')
-            self.assertEqual(asked[0], 'wait')
-            self.assertIn('done', asked)
-            game.close()
-            caller_emu.close()
-            ports_free()  # both calls end within a select round: the next test binds the same ports
+            gid = hub.create_game('10.0.0.7', 'daytona')
+            hub.expect('192.168.168.3', gid)  # player 2 opened the game page: dials with an empty box
+            zone = f'http://127.0.0.1:{web.server_address[1]}'
+            emus = []
+            for player, number in (('192.168.168.2', gid), ('192.168.168.3', '')):
+                emu, modem = socket.socketpair()
+                emu.sendall(f'DIAL {number}\r\n'.encode())
+                a = type('Args', (), {'zone': zone, 'peer': player})
+                threading.Thread(target=em.serve, args=(modem, a), daemon=True).start()
+                emu.settimeout(10)
+                emus.append(emu)
+            time.sleep(2.5)  # HELLOs, MATCH, then the exchanges start
+            emus[0].sendall(b'from player 1')
+            self.assertEqual(emus[1].recv(64), b'from player 1')
+            emus[1].sendall(b'from player 2')
+            self.assertEqual(emus[0].recv(64), b'from player 2')
+            for e in emus:
+                e.close()
+            self.assertIsNone(em.ask_zone(zone, '192.168.168.2', '1111111'))  # the ISP number: PPP
         finally:
-            em.ask_zone = real_ask
-            answer.close()
+            for s in (web, irc):
+                s.shutdown()
+                s.server_close()
+            relay.close()
+
+    def test_read_dial(self):
+        emu, modem = socket.socketpair()
+        emu.sendall(b'DIAL 4821\r\n\x7e\xff')
+        self.assertEqual(em.read_dial(modem), '4821')
+        self.assertEqual(modem.recv(8), b'\x7e\xff')  # what follows stays for the call
+        emu.sendall(b'\x7e\xff\x7d')  # an emulator that sends no number
+        self.assertIsNone(em.read_dial(modem))
+        self.assertEqual(modem.recv(8), b'\x7e\xff\x7d')
 
 
 if __name__ == '__main__':
