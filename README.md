@@ -26,6 +26,7 @@ The game itself is a modem call, carried over the internet by the
    game's page each player opened (by its address: the bridge's, or the emulator's PPP address), so a short
    number in the box, or none, means that game. A Saturn needs one digit to dial: type any but `0` once, and
    the game remembers it. Players behind the same router type `4821` instead, which always works.
+   Until someone dials it, a game makes room for a newer one once its player has 4 open.
 4. Each modem side asks `GET /netlink/dial?number=4821`, gets `relay 20000 <token>`, and sends
    `HELLO <token>` to UDP 20000 every second. Once both are there, the zone answers `MATCH` and from then on
    forwards each datagram to the other player. Any other number gets 404: an internet call.
@@ -63,6 +64,9 @@ python3 netlink_zone.py --ip <public IPv4 of this machine>
   chat server as `a.b.c.d:port`, so use an IPv4 address, not a name.
 - Options: `--rooms` (always listed, default `#daytona,#segarally,#bomberman`), `--max-clients` (200),
   `--max-per-ip` (4), `--verbose` (also logs chat and every line sent).
+- Fixed limits, at the top of `netlink_zone.py`: 200 open games (4 per address), 200 web connections (16 per
+  address, closed after 30 s of silence), and per chat client 10 rooms and 2 commands a second after the first 20.
+  A chat client more than 500 lines behind on reading is dropped.
 - The log never contains `PASS`: the browser sends the player's stored login password there.
 
 ## Point a Saturn at it

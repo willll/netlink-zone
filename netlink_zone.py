@@ -19,6 +19,7 @@ Standard library only.
 import argparse
 import html
 import ipaddress
+import queue
 import re
 import secrets
 import socket
@@ -35,7 +36,14 @@ ROOM = re.compile(r'[#&][^\x00\x07\r\n ,:]{1,31}')
 MAX_LINE = 512  # RFC 1459, CR LF included
 GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
 CALL_WAIT = 120  # seconds a dialed call waits on the relay for its opponent
+HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
+MAX_GAMES, GAMES_PER_IP = 200, 4  # games waiting for players: in all, and opened from one address
+WEB_TIMEOUT = 30  # seconds a web client may stay silent
+WEB_MAX, WEB_PER_IP = 200, 16  # web connections at once
+MAX_ROOMS = 10  # chat rooms one client may be in
+BURST, PER_SECOND = 20, 2  # chat commands a client may send at once, then per second: faster ones wait
+OUT_LINES = 500  # lines a chat client may be behind on reading before it is dropped
 PING_AFTER = 120  # seconds of silence before the server pings; as long again without an answer drops the client
 
 log_lock = threading.Lock()
@@ -62,8 +70,9 @@ class Hub:
         self.first_room = rooms[0] if rooms else '#lobby'
         self.last_game = {}  # client IP -> game of the lobby page it last loaded
         self.rooms = {r.lower(): {'name': r, 'members': set(), 'topic': 'NetLink Zone'} for r in rooms}
-        self.games = {}  # game ID (4 digits) -> {'game', 'nick', 'at', 'calls': {player: token}}
-        self.tokens = {}  # relay token -> {'id': game ID, 'player', 'at', 'addr': its UDP address once it said HELLO}
+        self.games = {}  # game ID (4 digits) -> {'game', 'nick', 'by': opener, 'at', 'calls': {player: [tokens]}}
+        self.tokens = {}  # relay token -> {'id': game ID, 'player', 'at': last heard, 'addr': its UDP address once
+        # it said HELLO, 'since': when it first did}
         self.pairs = {}  # UDP address -> [the other side's address, time of the last datagram]
         self.pending = {}  # player -> (game ID, time): the game whose page it opened last
 
@@ -89,13 +98,24 @@ class Hub:
             self.pending[player] = (gid, time.time())
 
     def create_game(self, ip, game):
-        """A new game ID, 4 digits: short to type on a pad, and no phone number. Returns it."""
+        """A new game ID, 4 digits: short to type on a pad, and no phone number. Returns it, or None if the zone
+        is full. Past GAMES_PER_IP, it replaces the oldest game ip opened that nobody dialed yet."""
         with self.lock:
             self._prune(time.time())
+            mine = [i for i, g in self.games.items() if g['by'] == ip]
+            again = len(mine) >= GAMES_PER_IP
+            if again:
+                old = next((i for i in mine if not self.games[i]['calls']), None)
+                if not old:
+                    return None
+                del self.games[old]
+            if len(self.games) >= MAX_GAMES:
+                return None
             gid = next(g for g in (str(secrets.randbelow(9000) + 1000) for _ in iter(int, 1)) if g not in self.games)
             nick = self.nick_of(ip)
-            self.games[gid] = {'game': game, 'nick': nick, 'at': time.time(), 'calls': {}}
-            members = set(self.rooms.get('#' + game, {}).get('members', ()))
+            self.games[gid] = {'game': game, 'nick': nick, 'by': ip, 'at': time.time(), 'calls': {}}
+            # not announced past the limit: reloading the page must not flood the chat
+            members = set() if again else set(self.rooms.get('#' + game, {}).get('members', ()))
         for p in members:  # the browser shows PRIVMSG; NOTICE it may not
             p.send(f':Zone!zone@netlink PRIVMSG #{game} :{nick} opened game {gid}: join it from the lobby page')
         return gid
@@ -109,8 +129,8 @@ class Hub:
     def dial(self, player, number):
         """A call to number: its relay token if number is an open game ID, or anything but a phone number (7 digits
         or more) from a player with a game pending: whatever the game's dial box holds, even nothing or an old
-        "#a*b*c*d#" code; else None (an ordinary call: the browser dials its full phone number). A player dialing again (the game redials) gets a new
-        token in place of its old one."""
+        "#a*b*c*d#" code; else None (an ordinary call: the browser dials its full phone number). The same player
+        dialing again is the game redialing, or a second player behind the same address: hello() tells them apart."""
         now = time.time()
         with self.lock:
             self._prune(now)
@@ -120,12 +140,12 @@ class Hub:
             g = self.games.get(number)
             if not g or (len(g['calls']) >= 2 and player not in g['calls']):
                 return None
-            old = g['calls'].get(player)
-            if old:
-                self.tokens.pop(old, None)
+            calls = g['calls'].setdefault(player, [])
+            if len(calls) >= 4:
+                self.tokens.pop(calls.pop(0), None)
             token = secrets.token_hex(8)
-            g['calls'][player] = token
-            self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None}
+            calls.append(token)
+            self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None, 'since': now}
             return token
 
     def hello(self, token, addr):
@@ -138,8 +158,15 @@ class Hub:
             old = self.pairs.pop(addr, None)  # a new call from the address of an old one
             if old:
                 self.pairs.pop(old[0], None)
+            if not c['addr']:
+                c['since'] = now
             c['addr'], c['at'] = addr, now
-            other = next((o for t, o in self.tokens.items() if t != token and o['id'] == c['id'] and o['addr']), None)
+            # A call says HELLO every second: one gone quiet was hung up. From the same player, only one still heard
+            # since this one began: an older one is what it redialed.
+            live = [o for t, o in self.tokens.items() if t != token and o['id'] == c['id'] and o['addr'] and
+                    o['addr'] != addr and now - o['at'] <= HELLO_LOST and
+                    (o['player'] != c['player'] or o['at'] >= c['since'])]
+            other = max(live, key=lambda o: o['at'], default=None)
             if not other:
                 return None
             self.pairs[addr] = [other['addr'], now]
@@ -202,7 +229,29 @@ class Client(socketserver.BaseRequestHandler):
         self.peer = '%s:%d' % self.client_address
         self.nick, self.user, self.welcomed = '*', None, False
         self.rooms = set()  # lower-case keys of hub.rooms
-        self.wlock = threading.Lock()
+        self.out = queue.Queue(OUT_LINES)  # to send, by its own thread: a client that stops reading stalls only itself
+        self.reader, self.writer = threading.current_thread(), threading.Thread(target=self.write, daemon=True)
+        self.writer.start()
+
+    def finish(self):
+        try:
+            self.out.put(None, timeout=5)
+        except queue.Full:
+            pass  # stuck: the socket closing ends the writer
+        self.writer.join(5)
+
+    def write(self):
+        try:
+            while data := self.out.get():
+                self.request.sendall(data)
+        except OSError:
+            self.drop()
+
+    def drop(self):
+        try:
+            self.request.shutdown(socket.SHUT_RDWR)  # wakes its reader, which cleans up
+        except OSError:
+            pass  # already closed
 
     @property
     def prefix(self):
@@ -212,11 +261,10 @@ class Client(socketserver.BaseRequestHandler):
         if self.hub.verbose:
             log(f'IRC {self.peer} < {line}')
         data = line.encode('latin1', 'replace')[:MAX_LINE - 2] + b'\r\n'
-        try:
-            with self.wlock:  # shortcut: a client that stops reading stalls whoever writes to it for up to PING_AFTER
-                self.request.sendall(data)
-        except OSError:
-            self.request.close()  # its reader sees the socket closed and cleans up
+        try:  # its own long replies wait for it to read; nobody else does
+            self.out.put(data, threading.current_thread() is self.reader, PING_AFTER)
+        except queue.Full:
+            self.drop()
 
     def reply(self, num, text):
         self.send(f':{self.hub.name} {num} {self.nick} {text}')
@@ -246,6 +294,7 @@ class Client(socketserver.BaseRequestHandler):
     def serve(self):
         self.request.settimeout(PING_AFTER)
         buf, pinged = b'', False
+        credit, last = BURST, time.monotonic()
         while True:
             try:
                 data = self.request.recv(4096)
@@ -262,7 +311,12 @@ class Client(socketserver.BaseRequestHandler):
             if len(buf) > MAX_LINE:
                 buf = b''  # an overlong line: its tail arrives as one junk command
             for raw in lines:
-                line = raw[:MAX_LINE].rstrip(b'\r').decode('latin1')
+                now = time.monotonic()
+                credit, last = min(BURST, credit + (now - last) * PER_SECOND) - 1, now
+                if credit < 0:
+                    time.sleep(-credit / PER_SECOND)
+                # no stray CR: other clients could take what follows it for a line of its own
+                line = raw[:MAX_LINE].translate(None, b'\r\0').decode('latin1')
                 if line and self.command(line) == 'quit':
                     return 'Quit'
 
@@ -366,6 +420,9 @@ class Client(socketserver.BaseRequestHandler):
             key = name.lower()
             if key in self.rooms:
                 continue
+            if len(self.rooms) >= MAX_ROOMS:
+                self.reply('405', f'{name} :You have joined too many channels')
+                continue
             with self.hub.lock:
                 r = self.hub.rooms.setdefault(key, {'name': name, 'members': set(), 'topic': ''})
                 r['members'].add(self)
@@ -410,7 +467,7 @@ class Client(socketserver.BaseRequestHandler):
                 args = [self.hub.rooms[key]['name'] if key in self.hub.rooms else key] + args
         if len(args) < 2 or not args[1]:
             return self.reply('412', ':No text to send')
-        for target in args[0].split(','):
+        for target in list(dict.fromkeys(args[0].split(',')))[:4]:  # not the same one 100 times
             if target[:1] in '#&':
                 if target.lower() not in self.rooms:
                     self.reply('404', f'{target} :Cannot send to channel')
@@ -520,6 +577,7 @@ def test_page(game, ip, irc_port):
 def web_handler(ip, irc_port, hub, relay_port):
     class Lobby(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.0'
+        timeout = WEB_TIMEOUT
         server_version = 'NetLinkZone'
 
         def do_GET(self):
@@ -545,9 +603,12 @@ def web_handler(ip, irc_port, hub, relay_port):
                     body = test_page(game, ip, irc_port)
                 elif page == 'create':
                     gid = hub.create_game(client, game)
-                    hub.expect(client, gid)
-                    log(f'GAME {client} opened {game} game {gid}')
-                    body = game_page(game, gid, 'Your game is open: give its ID to your opponent.')
+                    if gid:
+                        hub.expect(client, gid)
+                        log(f'GAME {client} opened {game} game {gid}')
+                    body = (game_page(game, gid, 'Your game is open: give its ID to your opponent.') if gid else
+                            lobby_page(game, ip, irc_port, players, hub.open_games(game),
+                                       '<P>Too many open games: join one, or try again later.</P>'))
                 elif page == 'join':
                     gid = query.get('id', [''])[0]
                     nick = dict(hub.open_games(game)).get(gid)
@@ -597,6 +658,32 @@ def web_handler(ip, irc_port, hub, relay_port):
     return Lobby
 
 
+class Web(ThreadingHTTPServer):
+    """One thread per connection, up to WEB_MAX in all and WEB_PER_IP per address; more are closed at once."""
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, *args):
+        self.busy, self.busy_lock = Counter(), threading.Lock()
+        super().__init__(*args)
+
+    def verify_request(self, request, addr):
+        with self.busy_lock:
+            if self.busy[addr[0]] >= WEB_PER_IP or sum(self.busy.values()) >= WEB_MAX:
+                return False
+            self.busy[addr[0]] += 1
+            return True
+
+    def process_request_thread(self, request, addr):
+        try:
+            super().process_request_thread(request, addr)
+        finally:
+            with self.busy_lock:
+                self.busy[addr[0]] -= 1
+                if not self.busy[addr[0]]:
+                    del self.busy[addr[0]]
+
+
 # ---------------------------------------------------------------------------------------------------- main
 
 
@@ -611,15 +698,16 @@ def relay(sock, hub):
     while True:
         try:
             data, addr = sock.recvfrom(2048)
-        except OSError:
-            return  # closed
-        if data.startswith(b'HELLO '):
-            if hub.hello(data[6:].decode('ascii', 'replace').strip(), addr):
-                sock.sendto(b'MATCH', addr)
-            continue
-        to = hub.relay_to(addr)
-        if to:
-            sock.sendto(data, to)
+            if data.startswith(b'HELLO '):
+                if hub.hello(data[6:].decode('ascii', 'replace').strip(), addr):
+                    sock.sendto(b'MATCH', addr)
+                continue
+            to = hub.relay_to(addr)
+            if to:
+                sock.sendto(data, to)
+        except OSError:  # one datagram that can't be sent must not end every game
+            if sock.fileno() < 0:
+                return  # closed
 
 
 def start(ip, http_port, irc_port, hub, host='0.0.0.0', relay_port=20000):
@@ -631,8 +719,7 @@ def start(ip, http_port, irc_port, hub, host='0.0.0.0', relay_port=20000):
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 184)  # DSCP EF, as the players send
     udp.bind((host, relay_port))
-    web = ThreadingHTTPServer((host, http_port), web_handler(ip, irc.server_address[1], hub, udp.getsockname()[1]))
-    web.daemon_threads = True
+    web = Web((host, http_port), web_handler(ip, irc.server_address[1], hub, udp.getsockname()[1]))
     for s in (irc, web):
         threading.Thread(target=s.serve_forever, daemon=True).start()
     threading.Thread(target=relay, args=(udp, hub), daemon=True).start()

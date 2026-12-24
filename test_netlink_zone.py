@@ -133,6 +133,112 @@ class Zone(unittest.TestCase):
         self.assertEqual(self.hub.open_games('daytona'), [(gid, 'a player')])
         self.assertIsNone(self.hub.hello(t1, ('10.0.0.7', 1)))
 
+    def test_two_players_behind_one_address(self):
+        gid = self.hub.create_game('10.0.0.7', 'daytona')
+        t1, t2 = self.hub.dial('10.0.0.7', gid), self.hub.dial('10.0.0.7', gid)
+        a1, a2 = ('10.0.0.7', 1), ('10.0.0.7', 2)
+        self.assertIsNone(self.hub.hello(t1, a1))
+        time.sleep(0.01)
+        self.assertIsNone(self.hub.hello(t2, a2))  # t1 may be the call this one redials...
+        time.sleep(0.01)
+        self.assertEqual(self.hub.hello(t1, a1), a2)  # ...but it is still there
+        self.assertEqual(self.hub.hello(t2, a2), a1)
+        # a real redial: the first call is never heard again, and doesn't play against the second
+        gid = self.hub.create_game('10.0.0.8', 'daytona')
+        old, new = self.hub.dial('10.0.0.8', gid), self.hub.dial('10.0.0.8', gid)
+        self.hub.hello(old, ('10.0.0.8', 1))
+        for _ in range(3):
+            time.sleep(0.01)
+            self.assertIsNone(self.hub.hello(new, ('10.0.0.8', 2)))
+        # an opponent gets the live call; one gone quiet is no opponent
+        self.assertEqual(self.hub.hello(self.hub.dial('10.0.0.9', gid), ('10.0.0.9', 1)), ('10.0.0.8', 2))
+        gid = self.hub.create_game('10.0.0.8', 'daytona')
+        gone = self.hub.dial('10.0.0.8', gid)
+        self.hub.hello(gone, ('10.0.0.8', 3))
+        self.hub.tokens[gone]['at'] -= nz.HELLO_LOST + 1
+        self.assertIsNone(self.hub.hello(self.hub.dial('10.0.0.9', gid), ('10.0.0.9', 2)))
+
+    def test_open_games_are_limited(self):
+        ids = [self.hub.create_game('10.0.0.7', 'daytona') for _ in range(nz.GAMES_PER_IP + 1)]
+        self.assertEqual([i for i, _ in self.hub.open_games('daytona')], ids[1:])  # the oldest made room
+        for i in ids[1:]:
+            self.hub.dial('10.0.0.7', i)
+        self.assertIsNone(self.hub.create_game('10.0.0.7', 'daytona'))  # never one that was dialed
+        n = 0
+        while self.hub.create_game(f'10.1.0.{n}', 'daytona'):
+            n += 1
+        self.assertEqual(len(self.hub.games), nz.MAX_GAMES)
+        self.assertIn('Too many open games', self.get('/netlink/lobby/daytona/create')[1])
+
+    def test_relay_survives_a_failed_send(self):
+        relay = ('127.0.0.1', self.relay.getsockname()[1])
+        a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+        for u in (a, b):
+            u.bind(('127.0.0.1', 0))
+            u.settimeout(2)
+            self.socks.append(u)
+        self.hub.pairs[a.getsockname()] = [('127.0.0.1', 0), time.time()]  # port 0: sendto fails
+        a.sendto(b'x', relay)
+        time.sleep(0.1)
+        self.hub.pairs[a.getsockname()] = [b.getsockname(), time.time()]
+        a.sendto(b'y', relay)
+        self.assertEqual(b.recv(64), b'y')
+
+    def test_silent_web_clients(self):
+        self.web.RequestHandlerClass.timeout = 1
+        silent = [socket.create_connection(self.web.server_address) for _ in range(nz.WEB_PER_IP + 5)]
+        self.socks += silent
+        time.sleep(0.2)
+        self.assertEqual(sum(self.web.busy.values()), nz.WEB_PER_IP)
+        time.sleep(1.3)
+        self.assertFalse(self.web.busy)
+        self.assertEqual(self.get('/')[0], 200)
+
+    def test_chat_limits(self):
+        a, _ = self.login('alice')
+        b, _ = self.login('bob')
+        a.sendall(b'JOIN ' + b','.join(b'#r%d' % i for i in range(nz.MAX_ROOMS + 3)) + b'\r\n')
+        self.assertEqual(self.read(a).count(' 405 alice #r'), 3)
+        a.sendall(b'PRIVMSG bob,BOB,bob,bob :once\r\n')
+        self.assertLessEqual(self.read(b).count(':once'), 2)
+        a.sendall(b'PRIVMSG bob :flood\r\n' * 100)
+        time.sleep(1)
+        self.assertLess(self.read(b).count(':flood'), nz.BURST + 5)
+
+    def test_no_line_injection(self):
+        a, _ = self.login('alice')
+        b, _ = self.login('bob')
+        b.sendall(b'PRIVMSG alice :hi\r:Zone!zone@netlink PRIVMSG alice :fake\0\r\n')
+        self.assertEqual(self.read(a), ':bob!bob@netlink PRIVMSG alice :hi:Zone!zone@netlink PRIVMSG alice :fake\r\n')
+
+    def test_client_that_stops_reading(self):
+        for nick in ('alice', 'bob'):
+            self.login(nick)[0].sendall(b'JOIN #daytona\r\n')
+        carol, _ = self.login('carol')
+        carol.sendall(b'JOIN #daytona\r\n')
+        self.read(carol)
+        alice = self.hub.nicks['alice']
+        start = time.time()
+        while 'alice' in self.hub.nicks and time.time() - start < 10:  # she reads nothing
+            alice.send('x' * 500)
+        self.assertNotIn('alice', self.hub.nicks)
+        self.assertLess(time.time() - start, 5)
+        self.assertIn(':alice!alice@netlink QUIT', self.read(carol))
+        self.socks[1].sendall(b'PRIVMSG #daytona :still here\r\n')
+        self.assertIn(':still here', self.read(carol))
+
+    def test_long_reply_to_a_slow_reader(self):
+        for i in range(3 * nz.OUT_LINES):
+            self.hub.rooms[f'#r{i}'] = {'name': f'#r{i}', 'members': set(), 'topic': 'x' * 400}
+        a, _ = self.login('alice')
+        a.sendall(b'LIST\r\n')
+        time.sleep(1)
+        got = b''
+        a.settimeout(3)
+        while b':End of /LIST' not in got:
+            got += a.recv(65536)
+        self.assertEqual(got.count(b' 322 alice #r'), 3 * nz.OUT_LINES)  # waited for, not dropped
+
     def test_login_list_join_chat(self):
         a, ra = self.login('alice')
         self.assertIn(' 001 alice ', ra)
