@@ -40,6 +40,7 @@ ROOM = re.compile(r'[#&][^\x00\x07\r\n ,:]{1,31}')
 MAX_LINE = 512  # RFC 1459, CR LF included
 GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
 CALL_WAIT = 120  # seconds a dialed call waits on the relay for its opponent
+ANSWER_TIME = 60  # seconds from dialing until the modems are connected and the first HELLO comes
 HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
 MAX_GAMES, GAMES_PER_IP = 200, 4  # games waiting for players: in all, and opened from one address
@@ -83,6 +84,7 @@ class Hub:
         self.pairs = {}  # UDP address -> [the other side's address, time of the last datagram, call]: both sides share
         # call = {'id', 'game', 'at': start, 'bytes': {UDP address: relayed from it}}
         self.pending = {}  # player -> (game ID, time): the game whose page it opened last
+        self.chatted = {}  # client IP -> (room key, nick, time last heard there): who can dial from the chat
 
     # -- games: a player is who dials, as the zone sees it (its bridge, or an emulator's PPP address)
 
@@ -99,6 +101,9 @@ class Hub:
         for p, (gid, t) in list(self.pending.items()):
             if gid not in self.games or now - t > GAME_OPEN:
                 del self.pending[p]
+        for ip, (_, _, t) in list(self.chatted.items()):
+            if now - t > GAME_OPEN:
+                del self.chatted[ip]
         for a, p in list(self.pairs.items()):
             if now - p[1] > RELAY_IDLE:
                 del self.pairs[a]
@@ -113,23 +118,59 @@ class Hub:
         is full. Past GAMES_PER_IP, it replaces the oldest game ip opened that nobody dialed yet."""
         with self.lock:
             self._prune(time.time())
-            mine = [i for i, g in self.games.items() if g['by'] == ip]
-            again = len(mine) >= GAMES_PER_IP
-            if again:
-                old = next((i for i in mine if not self.games[i]['calls']), None)
-                if not old:
-                    return None
-                del self.games[old]
-            if len(self.games) >= MAX_GAMES:
-                return None
-            gid = next(g for g in (str(secrets.randbelow(9000) + 1000) for _ in iter(int, 1)) if g not in self.games)
             nick = self.nick_of(ip)
-            self.games[gid] = {'game': game, 'nick': nick, 'by': ip, 'at': time.time(), 'calls': {}}
-            # not announced past the limit: reloading the page must not flood the chat
-            members = set() if again else set(self.rooms.get('#' + game, {}).get('members', ()))
-        for p in members:  # the browser shows PRIVMSG; NOTICE it may not
-            p.send(f':Zone!zone@netlink PRIVMSG #{game} :{nick} opened game {gid}: join it from the lobby page')
+            gid, members = self._new_game(ip, game, nick)
+        self._announce(members, game, f'{nick} opened game {gid}: join it from the lobby page')
         return gid
+
+    def _new_game(self, ip, game, nick):  # lock held
+        """(its ID, or None if the zone is full; the chat clients to tell)"""
+        mine = [i for i, g in self.games.items() if g['by'] == ip]
+        again = len(mine) >= GAMES_PER_IP
+        if again:
+            old = next((i for i in mine if not self.games[i]['calls']), None)
+            if not old:
+                return None, ()
+            del self.games[old]
+        if len(self.games) >= MAX_GAMES:
+            return None, ()
+        gid = next(g for g in (str(secrets.randbelow(9000) + 1000) for _ in iter(int, 1)) if g not in self.games)
+        self.games[gid] = {'game': game, 'nick': nick, 'by': ip, 'at': time.time(), 'calls': {}}
+        # not announced past the limit: reloading the page must not flood the chat
+        return gid, () if again else set(self.rooms.get('#' + game, {}).get('members', ()))
+
+    def _announce(self, members, game, text):
+        for p in members:  # the browser shows PRIVMSG; NOTICE it may not
+            p.send(f':Zone!zone@netlink PRIVMSG #{game} :{text}')
+
+    def saw(self, c):
+        """Chat client c did something: remembered, for the call it makes after leaving the chat."""
+        with self.lock:
+            if c.room in c.rooms:
+                self.chatted[c.ip] = (c.room, c.nick, time.time())
+
+    def _chat_game(self, player, now):  # lock held
+        """player presses Dial after chatting: (game ID, chat clients to tell). The game of someone from the same
+        room who is on the line or has opened one, else a new one; None if player wasn't in a game's room.
+        shortcut: pairs whoever dials first; two couples in one room at once need game IDs from the lobby."""
+        room, nick, _ = self.chatted.get(player, ('', '', 0))
+        game = room[1:]
+        if room[:1] != '#' or not GAME.fullmatch(game):
+            return None, ()
+        ringing = {c['id'] for c in self.tokens.values() if c['player'] != player and
+                   now - c['at'] <= (HELLO_LOST if c['addr'] else ANSWER_TIME)}
+        here = [(gid, g) for gid, g in self.games.items()
+                if g['game'] == game and self.chatted.get(g['by'], ('',))[0] == room]
+        for gid, g in here:
+            if gid in ringing and (len(g['calls']) < 2 or player in g['calls']):
+                return gid, ()
+        for gid, g in here:  # opened but not dialed yet, or player's own from its last try
+            if not set(g['calls']) - ({player} if g['by'] == player else set()):
+                return gid, ()
+        gid, members = self._new_game(player, game, nick)
+        if gid:
+            log(f'GAME {player} opened {game} game {gid} from the chat')
+        return gid, members
 
     def open_games(self, game):
         """Games still waiting for a player: [(id, nick)]."""
@@ -140,14 +181,17 @@ class Hub:
     def dial(self, player, number):
         """A call to number: its relay token if number is an open game ID, or anything but a phone number (7 digits
         or more) from a player with a game pending: whatever the game's dial box holds, even nothing or an old
-        "#a*b*c*d#" code; else None (an ordinary call: the browser dials its full phone number). The same player
+        "#a*b*c*d#" code; or a short number from a player who was just in the chat (_chat_game); else None (an
+        ordinary call: the browser dials its full phone number). The same player
         dialing again is the game redialing, or a second player behind the same address: hello() tells them apart."""
-        now = time.time()
+        now, members = time.time(), ()
         with self.lock:
             self._prune(now)
             phone = number.isdigit() and len(number) >= 7
             if number not in self.games and not phone and player in self.pending:
                 number = self.pending[player][0]
+            elif number not in self.games and not phone and number.isdigit() and number not in ('0', '00'):
+                number, members = self._chat_game(player, now)  # not a direct call's code: that one is meant
             g = self.games.get(number)
             if not g or (len(g['calls']) >= 2 and player not in g['calls']):
                 return None
@@ -157,7 +201,8 @@ class Hub:
             token = secrets.token_hex(8)
             calls.append(token)
             self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None, 'since': now}
-            return token
+        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with Dial to play (game {number})')
+        return token
 
     def hello(self, token, addr):
         """A HELLO on the relay: returns the opponent's address once both sides of the game are there."""
@@ -290,6 +335,7 @@ class Client(socketserver.BaseRequestHandler):
         self.since = time.time()
         self.nick, self.user, self.welcomed = '*', None, False
         self.rooms = set()  # lower-case keys of hub.rooms
+        self.room = ''  # the one joined last
         self.out = queue.Queue(OUT_LINES)  # to send, by its own thread: a client that stops reading stalls only itself
         self.reader, self.writer = threading.current_thread(), threading.Thread(target=self.write, daemon=True)
         self.writer.start()
@@ -392,6 +438,7 @@ class Client(socketserver.BaseRequestHandler):
             log(f'IRC {self.peer} > {"PASS ***" if cmd == "PASS" else line!r}')
         if trailing or ' :' in line:
             args.append(trailing)
+        self.hub.saw(self)
         handler = getattr(self, 'do_' + cmd, None) if cmd.isalpha() else None
         if cmd == 'QUIT':
             self.send(f'ERROR :Closing link ({self.nick})')
@@ -411,7 +458,7 @@ class Client(socketserver.BaseRequestHandler):
                           ('002', f':Your host is {self.hub.name}'), ('003', ':This server was created for the Saturn'),
                           ('004', f'{self.hub.name} netlink-zone i nt'),
                           ('375', f':- {self.hub.name} Message of the day -'),
-                          ('372', ':- Open a game on the lobby page, or join one.'), ('376', ':End of /MOTD command')):
+                          ('372', ':- To race, both players press Dial, not Wait.'), ('376', ':End of /MOTD command')):
             self.reply(num, text)
         self.send(f':{self.nick} MODE {self.nick} :+i')  # the browser waits for ":%s MODE %s" before going on
 
@@ -449,9 +496,11 @@ class Client(socketserver.BaseRequestHandler):
     def do_USER(self, args):
         if self.welcomed:
             return self.reply('462', ':You may not reregister')
-        if len(args) < 4:
+        if len(args) < 3:
             return self.reply('461', 'USER :Not enough parameters')
-        self.user = re.sub(r'[^A-Za-z0-9_-]', '', args[0])[:10] or 'saturn'
+        # a browser with no user name set sends "USER  <ip> <server> :<name>", one parameter short
+        name = args[0] if len(args) > 3 else ''
+        self.user = re.sub(r'[^A-Za-z0-9_-]', '', name)[:10] or 'saturn'
 
     def do_PING(self, args):
         self.send(f':{self.hub.name} PONG {self.hub.name} :{args[-1] if args else self.hub.name}')
@@ -489,6 +538,8 @@ class Client(socketserver.BaseRequestHandler):
                 r['members'].add(self)
                 name, topic = r['name'], r['topic']
             self.rooms.add(key)
+            self.room = key
+            self.hub.saw(self)
             for p in self.hub.members(key):
                 p.send(f'{self.prefix} JOIN {name}')  # no ':' before the room: the Saturn's browser reads it so
             self.reply('332', f'{name} :{topic}') if topic else self.reply('331', f'{name} :No topic is set')

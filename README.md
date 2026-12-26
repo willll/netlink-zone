@@ -31,11 +31,16 @@ The game itself is a modem call, carried over the internet by the
    `HELLO <token>` to UDP 20000 every second. Once both are there, the zone answers `MATCH` and from then on
    forwards each datagram to the other player. Any other number gets 404: an internet call.
 
+**From the chat**, the ID is automatic: both players press **Dial** (not **Wait**) on the chat page, then dial
+whatever short number is in the box, except `0`. The first one to dial opens a game, which the room hears of; the
+next one from the same room gets that game. It works for 10 minutes after leaving the chat, and pairs whoever dials
+first: with several couples in one room, use game IDs from the lobby.
+
 Both players dial, so nobody needs a modem that rings, and a Saturn can open a game as well as join one. Only
 the zone's server needs its ports reachable. The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"`
 in its `data/config.json`.
 
-The browser's own chat page also has **Dial** and **Wait** links, but they start the game with no opponent.
+The chat page's **Wait** link waits for a direct call, which the zone neither sees nor connects.
 
 ## Emulators
 

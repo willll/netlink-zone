@@ -116,7 +116,7 @@ class Zone(unittest.TestCase):
         self.assertEqual(u2.recv(64), b'from 1')
         u2.sendto(b'from 2', relay)
         self.assertEqual(u1.recv(64), b'from 2')
-        self.assertEqual(self.get(f'/netlink/dial?number={gid}'), (404, ''))  # matched: the ID is used up
+        self.assertEqual(self.get(f'/netlink/dial?number={gid}&ip=10.0.0.9'), (404, ''))  # matched: the ID is used up
         # whoever opened a game's page needn't type its ID: a short number, or none, is that game
         code, page = self.get('/netlink/lobby/daytona/create')  # from 127.0.0.1, as the zone sees this test
         gid = page.split('Game ID: ')[1][:4]
@@ -134,6 +134,51 @@ class Zone(unittest.TestCase):
         self.assertNotEqual(t1, t2)
         self.assertEqual(self.hub.open_games('daytona'), [(gid, 'a player')])
         self.assertIsNone(self.hub.hello(t1, ('10.0.0.7', 1)))
+
+    def test_dial_from_the_chat(self):
+        dial, hub = self.hub.dial, self.hub
+        game = lambda token: hub.tokens[token]['id']
+        self.assertIsNone(dial('127.0.0.1', '9839'))  # never chatted: an ordinary call
+        a, _ = self.login('alice')
+        w, _ = self.login('watcher')
+        a.sendall(b'JOIN #daytona\r\nQUIT\r\n')
+        w.sendall(b'JOIN #daytona\r\n')
+        self.read(w)
+        hub.chatted['127.0.0.1'] = ('#daytona', 'alice', time.time())  # watcher shares her address
+        for n in ('18007798852', '0', '00', '#1*2*3*4#', ''):  # the ISP, direct calls, no number
+            self.assertIsNone(dial('127.0.0.1', n))
+        t1 = dial('127.0.0.1', '9839')  # an old ID in the dial box
+        gid = game(t1)
+        self.assertIn(f'alice is dialing: leave the chat with Dial to play (game {gid})', self.read(w))
+        self.assertIsNone(dial('10.0.0.9', '9839'))  # somebody who wasn't in the chat
+        hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
+        hub.chatted['10.0.0.3'] = ('#rally', 'carol', time.time())
+        hub.chatted['10.0.0.4'] = ('#daytona', 'dave', time.time() - nz.GAME_OPEN - 1)
+        self.assertNotEqual(game(dial('10.0.0.3', '5')), gid)  # another game's room
+        self.assertIsNone(dial('10.0.0.4', '5'))  # chatted too long ago
+        t2 = dial('10.0.0.2', '1234')
+        self.assertEqual(game(t2), gid)
+        self.assertIsNone(hub.hello(t1, ('127.0.0.1', 1)))
+        self.assertEqual(hub.hello(t2, ('10.0.0.2', 1)), ('127.0.0.1', 1))
+
+    def test_dial_from_the_chat_after_a_miss(self):
+        dial, hub = self.hub.dial, self.hub
+        game = lambda token: hub.tokens[token]['id']
+        for n in '234':
+            hub.chatted['10.0.0.' + n] = ('#daytona', 'p' + n, time.time())
+        t = dial('10.0.0.2', '1')
+        self.assertEqual(game(dial('10.0.0.2', '1')), game(t))  # redials: its own game again
+        for c in hub.tokens.values():
+            c['at'] -= nz.ANSWER_TIME + 1  # 2 hung up long ago
+        t3 = dial('10.0.0.3', '1')
+        self.assertNotEqual(game(t3), game(t))
+        self.assertEqual(game(dial('10.0.0.2', '1')), game(t3))  # 2 redials: meets 3, who is on the line
+        self.assertNotEqual(game(dial('10.0.0.4', '1')), game(t3))  # a third player: a game of its own
+        # a game opened in the lobby by someone in the room, not dialed yet
+        hub.games.clear(), hub.tokens.clear()
+        gid = hub.create_game('10.0.0.2', 'daytona')
+        hub.expect('10.0.0.2', gid)
+        self.assertEqual([game(dial('10.0.0.' + n, '1')) for n in '32'], [gid, gid])
 
     def test_two_players_behind_one_address(self):
         gid = self.hub.create_game('10.0.0.7', 'daytona')
@@ -278,6 +323,13 @@ class Zone(unittest.TestCase):
         self.assertIn(':alice!alice@netlink QUIT :Quit', self.read(b))
         b.sendall(b'LIST\r\n')
         self.assertIn(' 322 robert #daytona 1 :', self.read(b))
+
+    def test_login_without_a_user_name(self):
+        s = self.connect()
+        s.sendall(b'PASS x\r\nNICK carol\r\nUSER  192.168.167.2 192.168.1.10 :carol\r\nJOIN #daytona\r\n')
+        out = self.read(s)
+        self.assertIn(':carol MODE carol :+i', out)
+        self.assertIn(':carol!saturn@netlink JOIN #daytona', out)
 
     def test_null_join_goes_to_the_lobby_room(self):
         # The PlanetWeb browser sends JOIN (null) when its link names no room: it lands in the room of the lobby
