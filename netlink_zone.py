@@ -536,6 +536,9 @@ class Client(socketserver.BaseRequestHandler):
             with self.hub.lock:
                 r = self.hub.rooms.setdefault(key, {'name': name, 'members': set(), 'topic': ''})
                 r['members'].add(self)
+                g = self.hub.games.get(self.hub.pending.get(self.ip, ('',))[0])
+                if g and '#' + g['game'] != key:  # it opened another game's page before: this room is what it wants now
+                    del self.hub.pending[self.ip]
                 name, topic = r['name'], r['topic']
             self.rooms.add(key)
             self.room = key

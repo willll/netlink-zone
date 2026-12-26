@@ -180,6 +180,20 @@ class Zone(unittest.TestCase):
         hub.expect('10.0.0.2', gid)
         self.assertEqual([game(dial('10.0.0.' + n, '1')) for n in '32'], [gid, gid])
 
+    def test_chat_after_opening_another_game(self):
+        """Seen on real Saturns: one opened a rally game, then chatted in #daytona and dialed."""
+        for game, meets in (('rally', False), ('daytona', True)):
+            gid = self.get(f'/netlink/lobby/{game}/create')[1].split('Game ID: ')[1][:4]
+            self.get('/netlink/lobby/daytona/index.html')
+            a, _ = self.login('alice')
+            a.sendall(b'JOIN (null)\r\nQUIT\r\n')
+            self.read(a)
+            self.hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
+            t1, t2 = self.hub.dial('127.0.0.1', '9839'), self.hub.dial('10.0.0.2', '9839')
+            self.assertEqual(self.hub.tokens[t1]['id'], self.hub.tokens[t2]['id'])
+            self.assertEqual(self.hub.tokens[t1]['id'] == gid, meets)  # the lobby game only if it is this room's
+            self.hub.games.clear(), self.hub.tokens.clear()
+
     def test_two_players_behind_one_address(self):
         gid = self.hub.create_game('10.0.0.7', 'daytona')
         t1, t2 = self.hub.dial('10.0.0.7', gid), self.hub.dial('10.0.0.7', gid)
