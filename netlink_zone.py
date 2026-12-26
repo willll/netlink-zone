@@ -17,8 +17,12 @@ ordinary call. Each side then sends "HELLO <token>" to the relay port; once both
 Standard library only.
 """
 import argparse
+import base64
+import hmac
 import html
 import ipaddress
+import json
+import os
 import queue
 import re
 import secrets
@@ -27,7 +31,7 @@ import socketserver
 import threading
 import time
 import urllib.parse
-from collections import Counter
+from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 GAME = re.compile(r'[a-z0-9_-]{1,16}')  # lobby path: /netlink/lobby/<game>/
@@ -47,11 +51,14 @@ OUT_LINES = 500  # lines a chat client may be behind on reading before it is dro
 PING_AFTER = 120  # seconds of silence before the server pings; as long again without an answer drops the client
 
 log_lock = threading.Lock()
+recent = deque(maxlen=200)  # the last log lines, for the control page
 
 
 def log(msg):
+    line = time.strftime('%Y-%m-%d %H:%M:%S ') + msg
     with log_lock:
-        print(time.strftime('%Y-%m-%d %H:%M:%S'), msg, flush=True)
+        recent.append(line)
+        print(line, flush=True)
 
 
 # ---------------------------------------------------------------------------------------------------- IRC
@@ -73,7 +80,8 @@ class Hub:
         self.games = {}  # game ID (4 digits) -> {'game', 'nick', 'by': opener, 'at', 'calls': {player: [tokens]}}
         self.tokens = {}  # relay token -> {'id': game ID, 'player', 'at': last heard, 'addr': its UDP address once
         # it said HELLO, 'since': when it first did}
-        self.pairs = {}  # UDP address -> [the other side's address, time of the last datagram]
+        self.pairs = {}  # UDP address -> [the other side's address, time of the last datagram, call]: both sides share
+        # call = {'id', 'game', 'at': start, 'bytes': {UDP address: relayed from it}}
         self.pending = {}  # player -> (game ID, time): the game whose page it opened last
 
     # -- games: a player is who dials, as the zone sees it (its bridge, or an emulator's PPP address)
@@ -91,6 +99,9 @@ class Hub:
         for p, (gid, t) in list(self.pending.items()):
             if gid not in self.games or now - t > GAME_OPEN:
                 del self.pending[p]
+        for a, p in list(self.pairs.items()):
+            if now - p[1] > RELAY_IDLE:
+                del self.pairs[a]
 
     def expect(self, player, gid):
         """player opened game gid's page: its next game call is that game, whatever the dial box holds."""
@@ -169,16 +180,18 @@ class Hub:
             other = max(live, key=lambda o: o['at'], default=None)
             if not other:
                 return None
-            self.pairs[addr] = [other['addr'], now]
-            self.pairs[other['addr']] = [addr, now]
+            call = {'id': c['id'], 'game': self.games.get(c['id'], {}).get('game', '?'), 'at': now,
+                    'bytes': {addr: 0, other['addr']: 0}}
+            self.pairs[addr] = [other['addr'], now, call]
+            self.pairs[other['addr']] = [addr, now, call]
             for t in [t for t, o in self.tokens.items() if o['id'] == c['id']]:
                 self.pending.pop(self.tokens.pop(t)['player'], None)
             self.games.pop(c['id'], None)  # matched: the ID is used up
             log(f'RELAY game {c["id"]}: {addr[0]}:{addr[1]} <-> {other["addr"][0]}:{other["addr"][1]}')
             return other['addr']
 
-    def relay_to(self, addr):
-        """Where a datagram from addr goes, or None."""
+    def relay_to(self, addr, size=0):
+        """Where a datagram of size bytes from addr goes, or None."""
         now = time.time()
         with self.lock:
             p = self.pairs.get(addr)
@@ -189,10 +202,57 @@ class Hub:
                 self.pairs.pop(p[0], None)
                 return None
             p[1] = now
+            p[2]['bytes'][addr] += size
             other = self.pairs.get(p[0])
             if other:
                 other[1] = now
             return p[0]
+
+    # -- for the control page
+
+    def status(self):
+        """Everything going on, as plain data; ages in seconds."""
+        now = time.time()
+        with self.lock:
+            self._prune(now)
+            calls = {id(p[2]): (p[2], p[1]) for p in self.pairs.values()}.values()
+            return {
+                'calls': [{'id': c['id'], 'game': c['game'], 'age': now - c['at'], 'idle': now - last,
+                           'sides': [{'addr': '%s:%d' % a, 'bytes': n} for a, n in c['bytes'].items()]}
+                          for c, last in calls],
+                'games': [{'id': gid, 'game': g['game'], 'by': g['by'], 'nick': g['nick'], 'left': GAME_OPEN - now + g['at'],
+                           'dialed': [{'player': t['player'], 'waiting': bool(t['addr']) and now - t['at'] <= HELLO_LOST}
+                                      for t in self.tokens.values() if t['id'] == gid]}
+                          for gid, g in self.games.items()],
+                'chat': [{'peer': c.peer, 'nick': c.nick, 'age': now - c.since,
+                          'rooms': sorted(self.rooms[k]['name'] for k in list(c.rooms) if k in self.rooms)}
+                         for c in sorted(self.clients, key=lambda c: c.since)],
+            }
+
+    def close_game(self, gid):
+        """Withdraws an open game; its waiting calls find no opponent. False if there is none."""
+        with self.lock:
+            if not self.games.pop(gid, None):
+                return False
+            for t in [t for t, c in self.tokens.items() if c['id'] == gid]:
+                del self.tokens[t]
+            return True
+
+    def end_call(self, addr):
+        """Stops relaying the call with the side addr, "ip:port": both sides then hear nothing and hang up."""
+        with self.lock:
+            a = next((a for a in self.pairs if '%s:%d' % a == addr), None)
+            if not a:
+                return False
+            self.pairs.pop(self.pairs.pop(a)[0], None)
+            return True
+
+    def kick(self, peer):
+        with self.lock:
+            c = next((c for c in self.clients if c.peer == peer), None)
+        if c:
+            c.drop()
+        return bool(c)
 
     def members(self, room):
         with self.lock:
@@ -227,6 +287,7 @@ class Client(socketserver.BaseRequestHandler):
         self.hub = self.server.hub
         self.ip = self.client_address[0]
         self.peer = '%s:%d' % self.client_address
+        self.since = time.time()
         self.nick, self.user, self.welcomed = '*', None, False
         self.rooms = set()  # lower-case keys of hub.rooms
         self.out = queue.Queue(OUT_LINES)  # to send, by its own thread: a client that stops reading stalls only itself
@@ -684,6 +745,142 @@ class Web(ThreadingHTTPServer):
                     del self.busy[addr[0]]
 
 
+# ---------------------------------------------------------------------------------------------------- control
+
+
+CONTROL_PAGE = '''<!DOCTYPE html><html lang=en><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>NetLink Zone control</title><style>
+:root{color-scheme:light dark}
+body{font-family:system-ui,sans-serif;max-width:62em;margin:1em auto;padding:0 1em}
+h1{margin:0}h2{font-size:1.1em;margin:1.6em 0 .4em}
+.t{overflow-x:auto}table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:.35em .6em;border-bottom:1px solid #8886;vertical-align:top;white-space:nowrap}
+th{font-size:85%}.none,#up{opacity:.75}#up.bad{opacity:1;font-weight:bold}
+pre{border:1px solid #8886;padding:.5em;height:20em;overflow:auto;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+</style></head><body><h1>NetLink Zone control</h1><p id=up role=status>Loading...</p>
+<h2>Games being played</h2><div class=t id=calls></div>
+<h2>Open games</h2><div class=t id=games></div>
+<h2>Chat</h2><div class=t id=chat></div>
+<h2>Web connections right now</h2><div class=t id=web></div>
+<h2>Settings</h2><div class=t id=settings></div>
+<h2>Recent log</h2><pre id=log tabindex=0></pre>
+<script>
+const $=i=>document.getElementById(i);
+const dur=s=>{s=Math.max(0,Math.round(s));return s<60?s+'s':s<3600?Math.floor(s/60)+'m '+s%60+'s':Math.floor(s/3600)+'h '+Math.floor(s%3600/60)+'m'};
+const size=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':(n/1048576).toFixed(1)+' MB';
+// Cells are text (players choose their names) or [button label, action, id, question].
+function table(id,head,rows,none){
+  const had=document.activeElement?.dataset?.key,box=$(id);box.textContent='';
+  if(!rows.length){const p=document.createElement('p');p.className='none';p.textContent=none;box.append(p);return}
+  const t=document.createElement('table');
+  if(head){const h=t.createTHead().insertRow();for(const x of head){const c=document.createElement('th');c.scope='col';c.textContent=x;h.append(c)}}
+  const b=t.createTBody();
+  for(const row of rows){const r=b.insertRow();for(const x of row){const c=r.insertCell();
+    if(Array.isArray(x)){const k=document.createElement('button');k.textContent=x[0];k.dataset.key=x[1]+x[2];k.setAttribute('aria-label',x[0]+' '+x[2]);k.onclick=()=>act(...x.slice(1));c.append(k)}
+    else c.textContent=x}}
+  box.append(t);if(had)[...box.querySelectorAll('button')].find(k=>k.dataset.key==had)?.focus()}
+async function act(what,id,ask){if(!confirm(ask))return;
+  try{const r=await fetch(what+'?id='+encodeURIComponent(id),{method:'POST',headers:{'X-Zone-Control':'1'}});if(!r.ok)alert(await r.text())}
+  catch(e){alert('The zone is not answering')}
+  show()}
+async function show(){try{
+  const r=await fetch('status',{cache:'no-store'});if(!r.ok)throw 0;const s=await r.json();
+  table('calls',['Game','Player 1','Player 2','Time','Last data',''],s.calls.map(c=>[c.game+' '+c.id,...c.sides.map(p=>p.addr+', '+size(p.bytes)+' sent'),dur(c.age),dur(c.idle)+' ago',['End','end',c.sides[0].addr,'End game '+c.id+'? Both players are cut off.']]),'No game is being played.');
+  table('games',['Game','Opened by','Dialed','Closes in',''],s.games.map(g=>[g.game+' '+g.id,g.nick+', '+g.by,g.dialed.map(d=>d.player+(d.waiting?', waiting for the opponent':', connecting or gone')).join('; ')||'nobody yet',dur(g.left),['Close','close',g.id,'Close game '+g.id+'? Its ID stops working.']]),'No open game.');
+  table('chat',['Name','Address','Rooms','Connected for',''],s.chat.map(c=>[c.nick=='*'?'(not logged in)':c.nick,c.peer,c.rooms.join(' ')||'none',dur(c.age),['Disconnect','kick',c.peer,'Disconnect '+c.nick+' from the chat? They can come back.']]),'Nobody is in the chat.');
+  table('web',['Address','Connections'],Object.entries(s.web),'None. Pages load in a moment, so this is usually empty.');
+  table('settings',null,[['Running for',dur(s.uptime)],...Object.entries(s.settings)],'');
+  const l=$('log'),end=l.scrollTop+l.clientHeight>=l.scrollHeight-8;l.textContent=s.log.join('\\n');if(end)l.scrollTop=l.scrollHeight;
+  $('up').className='';$('up').textContent='Updated '+new Date().toLocaleTimeString()+', every 2 s'}
+  catch(e){$('up').className='bad';$('up').textContent='The zone is not answering ('+new Date().toLocaleTimeString()+'). What is below may be out of date.'}}
+(async()=>{for(;;){await show();await new Promise(r=>setTimeout(r,2000))}})();
+</script></body></html>
+'''
+
+
+def control_handler(hub, web, settings, password):
+    started = time.time()
+
+    class Control(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.0'
+        timeout = WEB_TIMEOUT
+        server_version = 'NetLinkZone'
+
+        def allowed(self):
+            if password:
+                given = self.headers.get('Authorization', '').encode('latin1', 'replace')
+                user, _, pw = b64(given.removeprefix(b'Basic ')).partition(b':')
+                if hmac.compare_digest(pw, password.encode()):
+                    return True
+                time.sleep(1)  # slows guessing
+                self.answer(401, 'text/plain', 'Password required', {'WWW-Authenticate': 'Basic realm="NetLink Zone control"'})
+                return False
+            # No password: this machine only (see start_control). The name check stops a website from reaching the page
+            # through a DNS name of its own that points here.
+            if self.headers.get('Host', '').rpartition(':')[0] in ('127.0.0.1', 'localhost'):
+                return True
+            self.answer(403, 'text/plain', 'Open this page as http://127.0.0.1 or http://localhost')
+            return False
+
+        def do_GET(self):
+            if not self.allowed():
+                return
+            if self.path == '/':
+                return self.answer(200, 'text/html; charset=utf-8', CONTROL_PAGE)
+            if self.path != '/status':
+                return self.answer(404, 'text/plain', 'Not found')
+            with web.busy_lock:
+                busy = dict(web.busy)
+            with log_lock:
+                lines = list(recent)
+            self.answer(200, 'application/json', json.dumps(
+                {**hub.status(), 'web': busy, 'log': lines, 'settings': settings, 'uptime': time.time() - started}))
+
+        def do_POST(self):
+            if not self.allowed():
+                return
+            if self.headers.get('X-Zone-Control') != '1':  # another site's page can't add it
+                return self.answer(403, 'text/plain', 'Use the control page')
+            path, _, query = self.path.partition('?')
+            what = {'/end': hub.end_call, '/close': hub.close_game, '/kick': hub.kick}.get(path)
+            if not what:
+                return self.answer(404, 'text/plain', 'Not found')
+            target = urllib.parse.parse_qs(query).get('id', [''])[0]
+            done = what(target)
+            log(f'CONTROL {self.client_address[0]} {path[1:]} {target!r}: {"done" if done else "already gone"}')
+            self.answer(200 if done else 404, 'text/plain', 'Done' if done else 'Already gone')
+
+        def answer(self, code, kind, body, headers=()):
+            body = body.encode()
+            self.send_response(code)
+            for k, v in {'Content-Type': kind, 'Content-Length': str(len(body)), 'Cache-Control': 'no-store',
+                         'X-Frame-Options': 'DENY', **dict(headers)}.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):  # the page asks every 2 s
+            pass
+
+    return Control
+
+
+def b64(data):
+    try:
+        return base64.b64decode(data, validate=True)
+    except ValueError:
+        return b''
+
+
+def start_control(host, port, hub, web, settings, password=''):
+    """The control page's server, in the background. Without a password it only takes connections from this machine."""
+    if not password and not ipaddress.ip_address(host).is_loopback:
+        raise ValueError('the control page needs a password to be reachable from other machines')
+    server = Web((host, port), control_handler(hub, web, settings, password))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 # ---------------------------------------------------------------------------------------------------- main
 
 
@@ -702,7 +899,7 @@ def relay(sock, hub):
                 if hub.hello(data[6:].decode('ascii', 'replace').strip(), addr):
                     sock.sendto(b'MATCH', addr)
                 continue
-            to = hub.relay_to(addr)
+            to = hub.relay_to(addr, len(data))
             if to:
                 sock.sendto(data, to)
         except OSError:  # one datagram that can't be sent must not end every game
@@ -735,6 +932,9 @@ def main():
     p.add_argument('--rooms', default='#daytona,#segarally,#bomberman', help='rooms always listed, comma separated')
     p.add_argument('--max-clients', type=int, default=200)
     p.add_argument('--max-per-ip', type=int, default=4)
+    p.add_argument('--control-port', type=int, default=8090, help='TCP port of the control page, 0 for none')
+    p.add_argument('--control-host', default='127.0.0.1', help='IPv4 address the control page listens on (default: this '
+                   'machine only); any other needs a password in the NETLINK_ZONE_PASSWORD environment variable')
     p.add_argument('--verbose', action='store_true', help='also log chat messages and every line sent')
     a = p.parse_args()
     ip = a.ip or lan_ip()
@@ -742,12 +942,30 @@ def main():
     bad = [r for r in rooms if not ROOM.fullmatch(r)]
     if bad:
         p.error(f'bad room name(s): {" ".join(bad)}')
+    password = os.environ.get('NETLINK_ZONE_PASSWORD', '')
+    try:
+        local = ipaddress.IPv4Address(a.control_host).is_loopback
+    except ValueError:
+        p.error('--control-host: use an IPv4 address')
+    if a.control_port and not local and not password:
+        p.error('--control-host: set a password in the NETLINK_ZONE_PASSWORD environment variable first')
     hub = Hub(rooms, max_clients=a.max_clients, max_per_ip=a.max_per_ip, verbose=a.verbose)
-    start(ip, a.http_port, a.irc_port, hub, relay_port=a.relay_port)
+    web, _, _ = start(ip, a.http_port, a.irc_port, hub, relay_port=a.relay_port)
     log(f'Lobby: http://{ip}:{a.http_port}/netlink/lobby/<game>/index.html   IRC: {ip}:{a.irc_port}   '
         f'game relay: UDP {a.relay_port}')
     site = ip if a.http_port == 80 else f'{ip}:{a.http_port}'
     log(f'Bridge config.json: "netlink_zone": "http://{site}"')
+    if a.control_port:
+        start_control(a.control_host, a.control_port, hub, web, {
+            'Address given to players': ip, 'Lobby': f'TCP {a.http_port}', 'Chat': f'TCP {a.irc_port}',
+            'Game relay': f'UDP {a.relay_port}', 'Rooms always listed': ' '.join(rooms),
+            'Chat users': f'up to {a.max_clients}, {a.max_per_ip} per address',
+            'Open games': f'up to {MAX_GAMES}, {GAMES_PER_IP} per address, for {GAME_OPEN // 60} minutes',
+            'Web connections': f'up to {WEB_MAX}, {WEB_PER_IP} per address',
+            'Log': 'everything, chat messages included' if a.verbose else 'normal, without chat messages',
+            'Control page': f'{a.control_host}:{a.control_port}, ' + ('password' if password else 'this machine only'),
+        }, password)
+        log(f'Control page: http://{a.control_host}:{a.control_port}/')
     try:
         while True:
             time.sleep(3600)

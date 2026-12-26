@@ -1,5 +1,7 @@
 """python3 -m unittest -v   (starts both servers on free local ports)"""
+import base64
 import io
+import json
 import socket
 import time
 import unittest
@@ -177,10 +179,11 @@ class Zone(unittest.TestCase):
             u.bind(('127.0.0.1', 0))
             u.settimeout(2)
             self.socks.append(u)
-        self.hub.pairs[a.getsockname()] = [('127.0.0.1', 0), time.time()]  # port 0: sendto fails
+        call = {'id': '1', 'game': 'x', 'at': 0, 'bytes': {a.getsockname(): 0}}
+        self.hub.pairs[a.getsockname()] = [('127.0.0.1', 0), time.time(), call]  # port 0: sendto fails
         a.sendto(b'x', relay)
         time.sleep(0.1)
-        self.hub.pairs[a.getsockname()] = [b.getsockname(), time.time()]
+        self.hub.pairs[a.getsockname()] = [b.getsockname(), time.time(), call]
         a.sendto(b'y', relay)
         self.assertEqual(b.recv(64), b'y')
 
@@ -327,6 +330,78 @@ class Zone(unittest.TestCase):
         self.assertIn('ERROR :Too many connections', self.read(c))
         a.sendall(b'X' * 5000 + b'\r\nPING :still-here\r\n')  # overlong line is dropped, the client keeps going
         self.assertIn(':still-here', self.read(a))
+
+    def control(self, path, method='GET', password='', server_password='', host=None, **headers):
+        if not hasattr(self, 'ctl'):
+            self.ctl = nz.start_control('127.0.0.1', 0, self.hub, self.web, {'Chat': 'TCP 1'}, server_password)
+            self.addCleanup(self.ctl.server_close)
+            self.addCleanup(self.ctl.shutdown)
+        port = self.ctl.server_address[1]
+        h = {'Host': host or f'127.0.0.1:{port}', **headers}
+        if password:
+            h['Authorization'] = 'Basic ' + base64.b64encode(f'me:{password}'.encode()).decode()
+        r = urllib.request.Request(f'http://127.0.0.1:{port}{path}', method=method, headers=h)
+        try:
+            with urllib.request.urlopen(r) as f:
+                return f.status, f.read().decode()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read().decode()
+
+    def status(self):
+        return json.loads(self.control('/status')[1])
+
+    def test_control_shows_and_ends_everything(self):
+        go = {'X-Zone-Control': '1'}
+        bob, _ = self.login('bob')
+        bob.sendall(b'JOIN #daytona\r\n')
+        self.read(bob)
+        gid = self.hub.create_game('1.1.1.1', 'daytona')
+        ta = self.hub.dial('1.1.1.1', gid)
+        self.hub.hello(ta, ('1.1.1.1', 1000))
+        s = self.status()
+        self.assertEqual([(c['nick'], c['rooms']) for c in s['chat']], [('bob', ['#daytona'])])
+        self.assertEqual([(g['id'], g['dialed']) for g in s['games']],
+                         [(gid, [{'player': '1.1.1.1', 'waiting': True}])])
+        self.assertEqual(s['calls'], [])
+        self.assertNotIn('secret-pw', json.dumps(s))
+        self.assertNotIn(ta, json.dumps(s))  # a token lets anyone take the player's place
+
+        self.hub.hello(self.hub.dial('2.2.2.2', gid), ('2.2.2.2', 2000))
+        self.assertEqual(self.hub.relay_to(('1.1.1.1', 1000), 70), ('2.2.2.2', 2000))
+        s = self.status()
+        self.assertEqual(s['games'], [])
+        self.assertEqual(s['calls'][0]['game'], 'daytona')
+        self.assertEqual({p['addr']: p['bytes'] for p in s['calls'][0]['sides']}, {'1.1.1.1:1000': 70, '2.2.2.2:2000': 0})
+        self.assertEqual(self.control('/end?id=2.2.2.2:2000', 'POST', **go)[0], 200)
+        self.assertIsNone(self.hub.relay_to(('1.1.1.1', 1000), 70))
+        self.assertEqual(self.control('/end?id=2.2.2.2:2000', 'POST', **go)[0], 404)
+
+        gid = self.hub.create_game('1.1.1.1', 'daytona')
+        token = self.hub.dial('1.1.1.1', gid)
+        self.assertEqual(self.control(f'/close?id={gid}', 'POST', **go)[0], 200)
+        self.assertIsNone(self.hub.dial('2.2.2.2', gid))
+        self.assertIsNone(self.hub.hello(token, ('1.1.1.1', 1000)))
+
+        self.assertEqual(self.control('/kick?id=' + s['chat'][0]['peer'], 'POST', **go)[0], 200)
+        time.sleep(0.3)
+        self.assertEqual(self.status()['chat'], [])
+
+    def test_control_is_private(self):
+        gid = self.hub.create_game('1.1.1.1', 'daytona')
+        self.assertEqual(self.control('/')[0], 200)
+        self.assertEqual(self.control('/status', host='evil.example:8090')[0], 403)  # DNS rebinding
+        self.assertEqual(self.control(f'/close?id={gid}', 'POST')[0], 403)  # another site's form
+        self.assertEqual(len(self.status()['games']), 1)
+        self.assertEqual(self.get('/status')[0], 404)  # not on the public port
+        with self.assertRaises(ValueError):
+            nz.start_control('0.0.0.0', 0, self.hub, self.web, {})
+
+    def test_control_password(self):
+        self.assertEqual(self.control('/status', server_password='pa:ss')[0], 401)
+        self.assertEqual(self.control('/status', password='pa')[0], 401)
+        self.assertEqual(self.control('/status', Authorization='Basic *')[0], 401)
+        self.assertEqual(self.control('/', password='pa:ss', host='192.168.1.10:8090')[0], 200)
 
 
 if __name__ == '__main__':

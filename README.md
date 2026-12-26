@@ -69,6 +69,19 @@ python3 netlink_zone.py --ip <public IPv4 of this machine>
   A chat client more than 500 lines behind on reading is dropped.
 - The log never contains `PASS`: the browser sends the player's stored login password there.
 
+## Control page
+
+`http://127.0.0.1:8090/`, on the machine running the zone, shows the games being played (addresses, bytes relayed),
+open games and who dialed them, chat users, web connections, the settings and the last 200 log lines, every 2 seconds.
+It can end a game, close an open one and disconnect a chat user (who can come back). Ending a game stops its relay: the
+bridges hang up after 30 s of silence. Settings are changed with the options above and a restart.
+
+- From another machine, the safe way is a tunnel: `ssh -L 8090:127.0.0.1:8090 <server>`, then the same address.
+- Or let your network reach it, with a password (any user name):
+  `NETLINK_ZONE_PASSWORD=... python3 netlink_zone.py --control-host 0.0.0.0 ...`. The password travels unencrypted, so
+  don't open this port to the internet.
+- `--control-port` changes the port; `0` turns the page off.
+
 ## Point a Saturn at it
 
 On the bridge, in `data/config.json`:
