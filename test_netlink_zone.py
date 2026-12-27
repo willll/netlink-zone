@@ -149,7 +149,7 @@ class Zone(unittest.TestCase):
             self.assertIsNone(dial('127.0.0.1', n))
         t1 = dial('127.0.0.1', '9839')  # an old ID in the dial box
         gid = game(t1)
-        self.assertIn(f'alice is dialing: leave the chat with Dial to play (game {gid})', self.read(w))
+        self.assertIn(f'alice is dialing: leave the chat with Wait to play (game {gid})', self.read(w))
         self.assertIsNone(dial('10.0.0.9', '9839'))  # somebody who wasn't in the chat
         hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
         hub.chatted['10.0.0.3'] = ('#rally', 'carol', time.time())
@@ -193,6 +193,59 @@ class Zone(unittest.TestCase):
             self.assertEqual(self.hub.tokens[t1]['id'], self.hub.tokens[t2]['id'])
             self.assertEqual(self.hub.tokens[t1]['id'] == gid, meets)  # the lobby game only if it is this room's
             self.hub.games.clear(), self.hub.tokens.clear()
+
+    def ring_setup(self):
+        """A caller from the chat room, and an emulator of the same room waiting on this host."""
+        srv = socket.create_server(('127.0.0.1', 0))
+        srv.settimeout(3)
+        peer, call, probe = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(3))
+        for u in (peer, call, probe):
+            u.bind(('127.0.0.1', 0))
+            u.settimeout(3)
+        old = nz.WAIT_TCP, nz.WAIT_UDP, nz.CALL_UDP
+        self.addCleanup(lambda: [setattr(nz, k, v) for k, v in zip(('WAIT_TCP', 'WAIT_UDP', 'CALL_UDP'), old)])
+        nz.WAIT_TCP, nz.WAIT_UDP, nz.CALL_UDP = srv.getsockname()[1], peer.getsockname()[1], probe.getsockname()[1]
+        probe.close()
+        self.socks += [srv, peer, call]
+        now = time.time()
+        self.hub.chatted = {'10.0.0.2': ('#daytona', 'bob', now), '127.0.0.1': ('#daytona', 'kronos', now)}
+        relay, token = ('127.0.0.1', self.relay.getsockname()[1]), self.hub.dial('10.0.0.2', '9839')
+        return srv, peer, call, lambda: call.sendto(b'HELLO ' + token.encode(), relay), relay
+
+    def test_ring_a_waiting_player(self):
+        srv, peer, call, hello, relay = self.ring_setup()
+        hello()
+        c, _ = srv.accept()
+        with c:
+            c.settimeout(3)
+            self.assertEqual(c.recv(16), b'readyip')
+            for _ in range(3):  # it rings for a while; the caller keeps asking, and is not rung for twice
+                time.sleep(0.6)
+                hello()
+            srv.settimeout(0.2)
+            self.assertRaises(socket.timeout, srv.accept)
+            c.sendall(b'g2gip')
+        time.sleep(0.3)
+        hello()
+        self.assertEqual(call.recv(64), b'MATCH')
+        call.sendto(b'from the caller', relay)
+        self.assertEqual(peer.recvfrom(64), (b'from the caller', ('127.0.0.1', nz.CALL_UDP)))
+        peer.sendto(b'from kronos', ('127.0.0.1', nz.CALL_UDP))
+        self.assertEqual(call.recv(64), b'from kronos')
+
+    def test_ring_stops_when_the_caller_hangs_up(self):
+        srv, _, _, hello, _ = self.ring_setup()
+        hello()
+        c, _ = srv.accept()
+        with c:
+            c.settimeout(3)
+            self.assertEqual(c.recv(16), b'readyip')
+            for t in self.hub.tokens.values():
+                t['at'] -= nz.HELLO_LOST + 1  # quiet since
+            self.assertEqual(c.recv(16), b'')  # hung up
+        self.assertFalse(self.hub.pairs)
+        self.hub.chatted = {'10.0.0.2': ('#daytona', 'bob', time.time()), '127.0.0.1': ('#rally', 'x', time.time())}
+        self.assertEqual(self.hub.to_ring(self.hub.dial('10.0.0.2', '9839')), [])  # another room: not rung
 
     def test_two_players_behind_one_address(self):
         gid = self.hub.create_game('10.0.0.7', 'daytona')

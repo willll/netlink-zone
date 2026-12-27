@@ -6,11 +6,12 @@ www.sega.com here when its netlink_zone is set): the path names the game, and an
 lobbies. The chat is an IRC server: PASS/NICK/USER, waits for the user MODE line, LIST for the room page,
 JOIN/NAMES, PRIVMSG.
 
-Games: one player opens a game on the lobby page and gets a game ID; both players then start the game's Dial
-screen and dial that ID. The modem side (the bridge for a Saturn, emulator_modem.py for an emulator) asks
-GET /netlink/dial?number=<what was dialed> what the call is: "relay <UDP port> <token>" for a game, or 404 for an
-ordinary call. Each side then sends "HELLO <token>" to the relay port; once both are there the relay answers
-"MATCH" and forwards every datagram to the other side. Players never reach each other directly.
+Games: one player opens a game on the lobby page and gets a game ID, or presses Dial in the chat; the zone rings
+the opponent, who waits (the game's Wait, on an emulator). The caller's modem side (the bridge for a Saturn,
+emulator_modem.py for an emulator) asks GET /netlink/dial?number=<what was dialed> what the call is:
+"relay <UDP port> <token>" for a game, or 404 for an ordinary call. It then sends "HELLO <token>" to the relay
+port; once both players are there the relay answers "MATCH" and forwards every datagram to the other side.
+Players never reach each other directly.
 
     python3 netlink_zone.py --ip <this server's public IPv4>      # HTTP on 80 needs root or CAP_NET_BIND_SERVICE
 
@@ -26,6 +27,7 @@ import os
 import queue
 import re
 import secrets
+import select
 import socket
 import socketserver
 import threading
@@ -41,8 +43,10 @@ MAX_LINE = 512  # RFC 1459, CR LF included
 GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
 CALL_WAIT = 120  # seconds a dialed call waits on the relay for its opponent
 ANSWER_TIME = 60  # seconds from dialing until the modems are connected and the first HELLO comes
+WAIT_TCP, WAIT_UDP, CALL_UDP = 65432, 20001, 20002  # NetLink Revival ports: of a waiting player, and of its caller
 HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
+RING_MAX = 4  # waiting players one call rings at once
 MAX_GAMES, GAMES_PER_IP = 200, 4  # games waiting for players: in all, and opened from one address
 WEB_TIMEOUT = 30  # seconds a web client may stay silent
 WEB_MAX, WEB_PER_IP = 200, 16  # web connections at once
@@ -201,7 +205,7 @@ class Hub:
             token = secrets.token_hex(8)
             calls.append(token)
             self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None, 'since': now}
-        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with Dial to play (game {number})')
+        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with Wait to play (game {number})')
         return token
 
     def hello(self, token, addr):
@@ -234,6 +238,34 @@ class Hub:
             self.games.pop(c['id'], None)  # matched: the ID is used up
             log(f'RELAY game {c["id"]}: {addr[0]}:{addr[1]} <-> {other["addr"][0]}:{other["addr"][1]}')
             return other['addr']
+
+    def to_ring(self, token):
+        """On a call's first HELLO: the addresses from its game's chat room, last heard first, where a player may wait."""
+        with self.lock:
+            c = self.tokens.get(token)
+            g = c and self.games.get(c['id'])
+            if not g or c.get('rung'):
+                return []
+            c['rung'] = True
+            room = sorted((-t, ip) for ip, (key, _, t) in self.chatted.items() if key == '#' + g['game'])
+            return [ip for _, ip in room if ip != c['player']][:RING_MAX]
+
+    def answer(self, token, player=None):
+        """Whether the call token still waits for an opponent; given the player who answers it, that player's token."""
+        now = time.time()
+        with self.lock:
+            c = self.tokens.get(token)
+            if not c or now - c['at'] > HELLO_LOST:
+                return None
+            if not player:
+                return token
+            g = self.games.get(c['id'])
+            if not g or set(g['calls']) - {c['player']}:
+                return None  # closed, or somebody dialed it meanwhile
+            t = secrets.token_hex(8)
+            g['calls'][player] = [t]
+            self.tokens[t] = {'id': c['id'], 'player': player, 'at': now, 'addr': None, 'since': now}
+            return t
 
     def relay_to(self, addr, size=0):
         """Where a datagram of size bytes from addr goes, or None."""
@@ -458,7 +490,7 @@ class Client(socketserver.BaseRequestHandler):
                           ('002', f':Your host is {self.hub.name}'), ('003', ':This server was created for the Saturn'),
                           ('004', f'{self.hub.name} netlink-zone i nt'),
                           ('375', f':- {self.hub.name} Message of the day -'),
-                          ('372', ':- To race, both players press Dial, not Wait.'), ('376', ':End of /MOTD command')):
+                          ('372', ':- To race, one player presses Dial, the other Wait.'), ('376', ':End of /MOTD command')):
             self.reply(num, text)
         self.send(f':{self.nick} MODE {self.nick} :+i')  # the browser waits for ":%s MODE %s" before going on
 
@@ -661,13 +693,13 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 
 
 def game_page(game, gid, text):
-    """How to start game gid: both players dial its ID, and the zone puts them together."""
+    """How to start game gid: its caller dials, and the zone rings the player who waits."""
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Start</FONT></A></P>
-<P>On the Dial An Opponent screen, press Dial: the NetLink Zone knows your game and puts you and your opponent
-together. With an empty box on a Saturn, type any digit but 0 first (the game remembers it). Playing from the
-same network as your opponent? Type {gid} instead.</P>''')
+<P>Start is for the caller: on the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit
+but 0 first (the game remembers it). The opponent goes to the chat and presses Wait there. Only an emulator can Wait:
+a real Saturn needs a phone line that rings.</P>''')
 
 
 def games_page(rooms):
@@ -944,14 +976,58 @@ def lan_ip():
         return s.getsockname()[0]
 
 
+def ring(hub, token, host, relay_addr):
+    """Rings the player waiting at host (the game's Wait, on an emulator) for the call token, as a NetLink Revival caller
+    would, and once it answers carries its datagrams to and from the relay, where it is the call's opponent.
+    shortcut: the caller's port is fixed, so one such game at a time; more need an address of this host for each."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as r:
+        try:
+            with socket.create_connection((host, WAIT_TCP), 3) as c:
+                u.bind(('', CALL_UDP))
+                c.sendall(b'readyip')
+                log(f'RING {host}')
+                c.settimeout(0.5)
+                got = None
+                while got is None and hub.answer(token):
+                    try:
+                        got = c.recv(16)
+                    except socket.timeout:
+                        pass
+            mine = hub.answer(token, host) if got == b'g2gip' else None
+            if not mine:
+                return log(f'RING {host}: no answer')
+            log(f'RING {host}: answered')
+            r.connect(relay_addr)
+            r.send(b'HELLO ' + mine.encode())
+            heard = {u: time.time(), r: time.time()}
+            while time.time() - min(heard.values()) < 30:  # as the bridge: a side silent that long is gone
+                for s in select.select([u, r], [], [], 1)[0]:
+                    data, addr = s.recvfrom(2048)
+                    if s is r:
+                        heard[r] = time.time()
+                        if data != b'MATCH':
+                            u.sendto(data, (host, WAIT_UDP))
+                    elif addr[0] == host:
+                        heard[u] = time.time()
+                        r.send(data)
+        except OSError as e:
+            if not isinstance(e, (ConnectionRefusedError, socket.timeout)):  # those: nobody waits there
+                log(f'RING {host}: {e}')
+
+
 def relay(sock, hub):
     """The game relay: HELLO <token> pairs the two calls of a game, then each datagram goes to the other side."""
     while True:
         try:
             data, addr = sock.recvfrom(2048)
             if data.startswith(b'HELLO '):
-                if hub.hello(data[6:].decode('ascii', 'replace').strip(), addr):
+                token = data[6:].decode('ascii', 'replace').strip()
+                if hub.hello(token, addr):
                     sock.sendto(b'MATCH', addr)
+                else:
+                    for host in hub.to_ring(token):
+                        threading.Thread(target=ring, args=(hub, token, host, ('127.0.0.1', sock.getsockname()[1])),
+                                         daemon=True).start()
                 continue
             to = hub.relay_to(addr, len(data))
             if to:

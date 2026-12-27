@@ -19,28 +19,28 @@ The game itself is a modem call, carried over the internet by the
 [ESP-SaturnModem-bridge](https://github.com/willll/ESP-SaturnModem-bridge) for a real Saturn, or by
 `emulator_modem.py` for an emulator, and relayed by the zone:
 
-1. One player picks **Open a game** on the lobby page and gets a game ID, say `4821`. The game shows in the
-   lobby for 10 minutes, and the chat room hears of it.
-2. The other player picks it in the lobby, or just gets the ID from the first one.
-3. Both press **Start**, then **Dial** on the game's **Dial An Opponent** screen. The zone remembers which
-   game's page each player opened (by its address: the bridge's, or the emulator's PPP address), so a short
-   number in the box, or none, means that game. A Saturn needs one digit to dial: type any but `0` once, and
-   the game remembers it. Players behind the same router type `4821` instead, which always works.
-   Until someone dials it, a game makes room for a newer one once its player has 4 open.
-4. Each modem side asks `GET /netlink/dial?number=4821`, gets `relay 20000 <token>`, and sends
-   `HELLO <token>` to UDP 20000 every second. Once both are there, the zone answers `MATCH` and from then on
-   forwards each datagram to the other player. Any other number gets 404: an internet call.
+One player is the **caller** (the chat page's **Dial**), the other **waits** (**Wait**): the game needs one of each,
+and two callers never start a race. Only an emulator can wait: a real Saturn answers when its phone line rings,
+which the bridge can't do. So: a Saturn or an emulator calls, an emulator waits.
 
-**From the chat**, the ID is automatic: both players press **Dial** (not **Wait**) on the chat page, then dial
-whatever short number is in the box, except `0`. The first one to dial opens a game, which the room hears of; the
-next one from the same room gets that game. It works for 10 minutes after leaving the chat, and pairs whoever dials
-first: with several couples in one room, use game IDs from the lobby.
+1. Both players enter the chat from the same game's lobby.
+2. One presses **Wait** there. Then the other presses **Dial** and dials whatever short number is in the box, except
+   `0` (a Saturn needs one digit; the game remembers it).
+3. The caller's modem side asks `GET /netlink/dial?number=...`. The zone opens a game with a 4-digit ID, which the room
+   hears of, and answers `relay 20000 <token>`. Any other call gets 404: an internet call.
+4. The caller sends `HELLO <token>` to UDP 20000 every second. The zone rings the others from that chat room (up to 4,
+   for 10 minutes after they left it) on TCP 65432, as a NetLink Revival caller would. With the first to answer, it
+   sends the caller `MATCH` and from then on forwards each datagram to the other player.
 
-Both players dial, so nobody needs a modem that rings, and a Saturn can open a game as well as join one. Only
-the zone's server needs its ports reachable. The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"`
-in its `data/config.json`.
+The zone must reach the waiting emulator: on the zone's own machine or network, or with TCP 65432 and UDP 20001
+forwarded to it. It carries one such game at a time, on UDP 20002.
 
-The chat page's **Wait** link waits for a direct call, which the zone neither sees nor connects.
+A game can also be opened on the lobby page (**Open a game**): its caller then presses **Start** there and dials. The
+zone remembers which game's page each player opened, so any short number means that game; its ID always works. Two calls
+to one ID are connected to each other too, for programs that need no waiting side. Until someone dials it, a game makes
+room for a newer one once its player has 4 open.
+
+The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"` in its `data/config.json`.
 
 ## Emulators
 
