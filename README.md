@@ -19,9 +19,9 @@ The game itself is a modem call, carried over the internet by the
 [ESP-SaturnModem-bridge](https://github.com/willll/ESP-SaturnModem-bridge) for a real Saturn, or by
 `emulator_modem.py` for an emulator, and relayed by the zone:
 
-One player is the **caller** (the chat page's **Dial**), the other **waits** (**Wait**): the game needs one of each,
-and two callers never start a race. Only an emulator can wait: a real Saturn answers when its phone line rings,
-which the bridge can't do. So: a Saturn or an emulator calls, an emulator waits.
+One player is the **caller** (the chat page's **Dial**), the other **waits** (**Wait**): the game needs one of each.
+Only an emulator can wait: a real Saturn answers when its phone line rings, which the bridge can't do. So: a Saturn or
+an emulator calls, an emulator waits. Two callers can play only Daytona, see below.
 
 1. Both players enter the chat from the same game's lobby.
 2. One presses **Wait** there. Then the other presses **Dial** and dials whatever short number is in the box, except
@@ -41,6 +41,16 @@ to one ID are connected to each other too, for programs that need no waiting sid
 room for a newer one once its player has 4 open.
 
 The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"` in its `data/config.json`.
+
+### Two callers (Daytona)
+
+Two real Saturns both press **Dial**. Each game expects the other to wait, so the zone plays the waiting side for both
+until the race program starts, then only forwards. Both games are then player 1:
+
+- **Pick the same course on both.** With different picks each console loads its own, and the race is broken.
+- A close finish or a collision can look different on the two screens.
+
+Two real Saturns reached the race program this way, and two emulators raced. Other games' exchanges are not known: their callers get a plain relay.
 
 ## Emulators
 

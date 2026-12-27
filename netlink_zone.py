@@ -10,7 +10,8 @@ Games: one player opens a game on the lobby page and gets a game ID, or presses 
 the opponent, who waits (the game's Wait, on an emulator). The caller's modem side (the bridge for a Saturn,
 emulator_modem.py for an emulator) asks GET /netlink/dial?number=<what was dialed> what the call is:
 "relay <UDP port> <token>" for a game, or 404 for an ordinary call. It then sends "HELLO <token>" to the relay
-port; once both players are there the relay answers "MATCH" and forwards every datagram to the other side.
+port; once both players are there the relay answers "MATCH" and forwards every datagram to the other side. Two Daytona
+callers are joined too: the zone plays the waiting side for each until the race program starts (TwoCallers).
 Players never reach each other directly.
 
     python3 netlink_zone.py --ip <this server's public IPv4>      # HTTP on 80 needs root or CAP_NET_BIND_SERVICE
@@ -30,6 +31,7 @@ import secrets
 import select
 import socket
 import socketserver
+import struct
 import threading
 import time
 import urllib.parse
@@ -46,6 +48,7 @@ ANSWER_TIME = 60  # seconds from dialing until the modems are connected and the 
 WAIT_TCP, WAIT_UDP, CALL_UDP = 65432, 20001, 20002  # NetLink Revival ports: of a waiting player, and of its caller
 HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
+TWO_CALLERS_GAME = 'daytona'  # shortcut: the only game whose exchange TwoCallers knows; others need a recording
 RING_MAX = 4  # waiting players one call rings at once
 MAX_GAMES, GAMES_PER_IP = 200, 4  # games waiting for players: in all, and opened from one address
 WEB_TIMEOUT = 30  # seconds a web client may stay silent
@@ -205,7 +208,8 @@ class Hub:
             token = secrets.token_hex(8)
             calls.append(token)
             self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None, 'since': now}
-        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with Wait to play (game {number})')
+        how = 'Dial (then both pick the same course) or Wait' if g['game'] == TWO_CALLERS_GAME else 'Wait'
+        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with {how} to play (game {number})')
         return token
 
     def hello(self, token, addr):
@@ -231,6 +235,8 @@ class Hub:
                 return None
             call = {'id': c['id'], 'game': self.games.get(c['id'], {}).get('game', '?'), 'at': now,
                     'bytes': {addr: 0, other['addr']: 0}}
+            if call['game'] == TWO_CALLERS_GAME and not (c.get('waits') or other.get('waits')):
+                call['two'] = TwoCallers(addr, other['addr'])
             self.pairs[addr] = [other['addr'], now, call]
             self.pairs[other['addr']] = [addr, now, call]
             for t in [t for t, o in self.tokens.items() if o['id'] == c['id']]:
@@ -264,7 +270,7 @@ class Hub:
                 return None  # closed, or somebody dialed it meanwhile
             t = secrets.token_hex(8)
             g['calls'][player] = [t]
-            self.tokens[t] = {'id': c['id'], 'player': player, 'at': now, 'addr': None, 'since': now}
+            self.tokens[t] = {'id': c['id'], 'player': player, 'at': now, 'addr': None, 'since': now, 'waits': True}
             return t
 
     def relay_to(self, addr, size=0):
@@ -284,6 +290,12 @@ class Hub:
             if other:
                 other[1] = now
             return p[0]
+
+    def two_callers(self, addr):
+        """The TwoCallers of the call with the side addr, or None: a plain relay."""
+        with self.lock:
+            p = self.pairs.get(addr)
+            return p and p[2].get('two')
 
     # -- for the control page
 
@@ -694,12 +706,16 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 
 def game_page(game, gid, text):
     """How to start game gid: its caller dials, and the zone rings the player who waits."""
+    opponent = 'The opponent goes to the chat and presses Wait there.'
+    if game == TWO_CALLERS_GAME:
+        opponent = ('The opponent goes to the chat and presses Dial or Wait there.</P>\n<P><B>If both players Dial, '
+                    'agree on a course first and both pick it</B>: with different picks each console races alone.</P>\n<P>')
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Start</FONT></A></P>
 <P>Start is for the caller: on the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit
-but 0 first (the game remembers it). The opponent goes to the chat and presses Wait there. Only an emulator can Wait:
-a real Saturn needs a phone line that rings.</P>''')
+but 0 first (the game remembers it). {opponent} Only an emulator can Wait: a real Saturn needs a phone line that
+rings.</P>''')
 
 
 def games_page(rooms):
@@ -1015,6 +1031,304 @@ def ring(hub, token, host, relay_addr):
                 log(f'RING {host}: {e}')
 
 
+# -- two callers
+
+DATA, PACKET = b'<dataSplit>', b'<packetSplit>'  # NetLink Revival datagram: <bytes>DATA<number>, newest first, PACKET between
+CALLER, WAITER = bytes([10, 0, 0, 1]), bytes([10, 0, 0, 2])
+
+
+def _fcs_step(f):
+    for _ in range(8):
+        f = (f >> 1) ^ 0x8408 if f & 1 else f >> 1
+    return f
+
+
+FCS = [_fcs_step(x) for x in range(256)]
+
+
+def fcs16(b):
+    """The PPP frame check (RFC 1662)."""
+    f = 0xffff
+    for x in b:
+        f = (f >> 8) ^ FCS[(f ^ x) & 0xff]
+    return f
+
+
+def csum(b):
+    """The IP and TCP checksum."""
+    s = sum(struct.unpack(f'>{(len(b) + 1) // 2}H', b + bytes(len(b) & 1)))
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return ~s & 0xffff
+
+
+def unstuff(f):
+    """The bytes of a PPP frame, its check included."""
+    o, e = bytearray(), False
+    for c in f:
+        if c == 0x7d and not e:
+            e = True
+        else:
+            o.append(c ^ 0x20 if e else c)
+            e = False
+    return bytes(o)
+
+
+def stuff(p):
+    """p as a PPP frame."""
+    p += struct.pack('<H', fcs16(p) ^ 0xffff)
+    o = bytearray(b'\x7e')
+    for c in p:
+        o += bytes([0x7d, c ^ 0x20]) if c < 0x20 or c in (0x7d, 0x7e) else bytes([c])
+    return bytes(o + b'\x7e')
+
+
+def words(*v):
+    return struct.pack(f'>{len(v)}I', *v)
+
+
+def waiter_blob(b):
+    """What a waiting game would have sent instead of the caller's fields b; None if they are not understood."""
+    f, k = [], 8  # two numbers, then fields: length, bytes
+    while k + 4 <= len(b):
+        n = struct.unpack('>I', b[k:k + 4])[0]
+        if k + 4 + n > len(b):
+            return None
+        f.append(b[k + 4:k + 4 + n])
+        k += 4 + n
+    if len(f) != 9 or f[3] != b'\x00\xad\xbe\xef' or len(f[4]) != 4:
+        return None
+    f[3], f[4] = b'MISSING OPPONENT VALUE!\0', bytes(4)
+    return b[:8] + b''.join(words(len(x)) + x for x in f)
+
+
+class Exchange:
+    """The game's first connection, answered here as the waiting side: a small TCP server for one caller."""
+
+    def __init__(self, syn):
+        self.port = struct.unpack('>H', syn[20:22])[0]
+        self.rcv = struct.unpack('>I', syn[24:28])[0] + 1
+        self.una = self.nxt = 1000
+        self.got, self.out, self.sent = b'', b'', 0  # out: everything to send, sent of it already
+        self.at, self.fin, self.closed, self.steps = 0, False, False, 0
+        self.peer = None
+
+    def seg(self, flags, data=b'', seq=None):
+        return ip_packet(self.port, self.nxt if seq is None else seq, self.rcv, flags, data)
+
+    def play(self):
+        """Queues what the waiting side says once the caller has said enough; False if the exchange is not Daytona's."""
+        if self.steps == 0 and len(self.got) >= 4:
+            self.out += self.got[:4]
+            self.steps = 1
+        if self.steps == 1 and len(self.got) >= 12:
+            self.out += self.got[4:12]
+            self.steps = 2
+        n = struct.unpack('>I', self.got[12:16])[0] if len(self.got) >= 16 else 0
+        other = self.peer and self.peer.blob()
+        theirs = struct.unpack('>I', self.peer.got[12:16])[0] if self.peer and len(self.peer.got) >= 16 else 0
+        if self.steps == 2 and theirs:
+            self.out += words(theirs + 20)  # waiter_blob() is that much longer; the caller waits for it
+            self.steps = 2.5
+        if self.steps == 2.5 and n and other:
+            w = waiter_blob(other)
+            if not w or len(w) != theirs + 20:
+                self.steps = 99
+                return False
+            self.out += w
+            self.steps = 3
+        for step, more, word in ((3, 28, 0), (4, 28, 0), (5, 32, 0), (6, 40, 0x12345678), (7, 44, 0x12345678)):
+            if self.steps == step and len(self.got) >= 16 + n + more:
+                self.out += words(word)
+                self.steps += 1
+        return True
+
+    def blob(self):
+        n = struct.unpack('>I', self.got[12:16])[0] if len(self.got) >= 16 else 1 << 20
+        return self.got[16:16 + n] if len(self.got) >= 16 + n else None
+
+    def input(self, t):
+        """A TCP segment from the caller -> packets to answer at once."""
+        seq, ack, fl = struct.unpack('>I', t[4:8])[0], struct.unpack('>I', t[8:12])[0], t[13]
+        data = t[(t[12] >> 4) * 4:]
+        if fl & 2:
+            return [self.seg(0x12, seq=1000)]
+        if fl & 0x10 and self.una < ack <= self.nxt:
+            self.una = ack
+        if seq < self.rcv:
+            data, seq = data[self.rcv - seq:], self.rcv
+        if seq == self.rcv and len(self.got) < 4096:  # a real exchange is about 220 bytes
+            self.got += data
+            self.rcv += len(data)
+            if fl & 1 and not self.closed:
+                self.rcv += 1
+                self.closed = True
+        return [self.seg(0x10)] if data or fl & 1 else []
+
+    def output(self, now):
+        r = []
+        if self.nxt == 1000:
+            self.nxt = 1001
+        if self.una < self.nxt and now - self.at > 1:  # lost: again from the first unacknowledged byte
+            if self.una > 1000:
+                self.sent = self.una - 1001
+                self.nxt, self.fin = self.una, False
+        while self.sent < len(self.out) and self.una > 1000:
+            d = self.out[self.sent:self.sent + 200]
+            r.append(self.seg(0x18, d))
+            self.sent += len(d)
+            self.nxt += len(d)
+        if self.steps == 8 and self.sent == len(self.out) and not self.fin and self.una > 1000:
+            r.append(self.seg(0x11))
+            self.nxt += 1
+            self.fin = True
+        if r:
+            self.at = now
+        return r
+
+
+def ip_packet(dport, seq, ack, flags, data):
+    t = bytearray(struct.pack('>HHIIBBHHH', 3000, dport, seq, ack, 0x50, flags, 2048, 0, 0) + data)
+    t[16:18] = struct.pack('>H', csum(WAITER + CALLER + struct.pack('>HH', 6, len(t)) + t))
+    h = bytearray(struct.pack('>BBHHHBBH', 0x45, 0, 20 + len(t), 0, 0, 64, 6, 0) + WAITER + CALLER)
+    h[10:12] = struct.pack('>H', csum(bytes(h)))
+    return bytes(h + t)
+
+
+class Side:
+    def __init__(self):
+        self.rx, self.tx, self.hist = 0, 0, []
+        self.buf, self.ppp, self.raw = b'', False, False  # ppp: a frame came
+        self.syn = None  # its newest SYN: the IP packet
+        self.calling = False  # that SYN is unanswered
+        self.port = 0  # of its newest connection
+
+
+class TwoCallers:
+    """Joins two players who both pressed Dial. Each game expects the other to wait: at 10.0.0.2, listening on port 3000
+    for two connections in turn. The first, an exchange of fixed shape, is answered here for each; the second is one
+    connection between the two, each game's SYN answered with the other's. Then the race program drops PPP, and its
+    bytes pass untouched. Both games are player 1, so with different course picks each loads its own."""
+
+    def __init__(self, a, b):
+        self.addrs = a, b
+        self.s = Side(), Side()
+        self.x = [None, None]  # each caller's Exchange
+
+    def feed(self, addr, dgram):
+        """A datagram from the side addr -> [(address, datagram to send there)]."""
+        i = self.addrs.index(addr)
+        me, out, data = self.s[i], [], (bytearray(), bytearray())
+        if DATA not in dgram:
+            out.append((self.addrs[1 - i], dgram))  # keepalive
+        else:
+            for pk in reversed(dgram.split(PACKET)[:5]):  # oldest first
+                pay, _, q = pk.rpartition(DATA)
+                # far behind isn't a repeat: a forged number made us jump ahead
+                if not q.isdigit() or len(q) > 9 or 0 < me.rx - int(q) <= 256:
+                    continue
+                me.rx = int(q) + 1
+                for to, d in self.stream(i, pay):
+                    data[to].extend(d)
+        for k in (0, 1):
+            x = self.x[k]
+            if x and not self.s[k].raw:
+                if not x.play():
+                    log(f'TWO CALLERS {self.addrs[k][0]}: not the exchange of {TWO_CALLERS_GAME}')
+                for p in x.output(time.time()):
+                    data[k].extend(stuff(b'\x21' + p))
+            out += self.pack(k, bytes(data[k]))
+        return out
+
+    def pack(self, to, data):
+        s, out = self.s[to], []
+        for k in range(0, len(data), 120):
+            s.hist = [data[k:k + 120] + DATA + str(s.tx).encode()] + s.hist[:4]
+            s.tx += 1
+            out += [(self.addrs[to], PACKET.join(s.hist))] * 2  # as the bridges and DreamPi do
+        return out
+
+    def stream(self, i, pay):
+        """Modem bytes from side i -> [(side, bytes for it)]."""
+        me = self.s[i]
+        if me.raw:
+            return [(1 - i, pay)]
+        me.buf += pay
+        if not me.ppp and b'\x7e' not in me.buf:  # another program, that needs no waiting side
+            pay, me.buf = me.buf, b''
+            return [(1 - i, pay)]
+        out = []
+        while me.buf:
+            if me.buf[0] != 0x7e and (me.buf[:2] == b'aa' or len(me.buf) > 3500):  # the game took over from PPP
+                me.raw = True
+                log(f'TWO CALLERS {self.addrs[i][0]}: the race program took over')
+                out.append((1 - i, me.buf))
+                me.buf = b''
+                break
+            f, sep, rest = me.buf.partition(b'\x7e')
+            if not sep:
+                break
+            me.buf = rest
+            if f:
+                p = unstuff(f)
+                if len(p) > 4 and fcs16(p) == 0xf0b8:
+                    me.ppp = True
+                    out += [(to, stuff(x)) for to, x in self.frame(i, p[:-2])]
+        return out
+
+    def frame(self, i, p):
+        """A PPP frame from side i -> [(side, frame for it)]."""
+        me, you = self.s[i], self.s[1 - i]
+        h = 2 if p[:2] == b'\xff\x03' else 0
+        h += 1 if p[h] & 1 else 2
+        proto = p[:h]
+        body = p[h:]
+        if proto[-2:] == b'\x80\x21' and body:  # IPCP: the address each asks for, or acknowledges to the other
+            a, b = (CALLER, WAITER) if body[0] == 1 else (WAITER, CALLER)
+            return [(1 - i, proto + body.replace(b'\x03\x06' + a, b'\x03\x06' + b))]
+        if proto[-1:] != b'\x21' or proto[-2:-1] in (b'\x80', b'\xc0') or body[:1] != b'\x45' or body[9:10] != b'\x06':
+            return [(1 - i, p)]
+        body = body[:struct.unpack('>H', body[2:4])[0]]
+        if len(body) < 40:
+            return []  # not a whole TCP segment
+        sp, dp, seq, ack = struct.unpack('>HHII', body[20:32])
+        syn = body[33] & 0x12 == 2
+        if syn and not self.x[i]:
+            self.x[i] = Exchange(body)
+            for k in (0, 1):
+                if self.x[k]:
+                    self.x[k].peer = self.x[1 - k]
+        if not self.x[i]:
+            return []  # no connection yet
+        if self.x[i].port == sp:
+            return [(i, b'\x21' + p) for p in self.x[i].input(body[20:])]
+        if syn:
+            again = sp == me.port and not me.calling  # its answer got lost
+            if not again:
+                me.port, me.syn, me.calling = sp, body, True
+                if not you.calling:
+                    return []  # until the other calls too
+                me.calling = you.calling = False
+                log(f'TWO CALLERS {self.addrs[0][0]} <-> {self.addrs[1][0]}: connected')
+            # each SYN becomes the answer to the other's
+            return [(k, proto + self.tcp(self.s[1 - k].syn, self.s[k].port,
+                     struct.unpack('>I', self.s[k].syn[24:28])[0] + 1, 0x12)) for k in ((i,) if again else (0, 1))]
+        return [(1 - i, proto + self.tcp(body, you.port, ack, body[33]))]
+
+    def tcp(self, ip, dport, ack, flags):
+        """ip, sent by a caller to port 3000, as coming from the waiter's port 3000."""
+        t = bytearray(ip[20:])
+        t[0:4] = struct.pack('>HH', struct.unpack('>H', ip[22:24])[0], dport)
+        t[8:12] = struct.pack('>I', ack & 0xffffffff)
+        t[13] = flags
+        t[16:18] = b'\0\0'
+        t[16:18] = struct.pack('>H', csum(WAITER + CALLER + struct.pack('>HH', 6, len(t)) + t))
+        h = bytearray(ip[:20])
+        h[10:12], h[12:16], h[16:20] = b'\0\0', WAITER, CALLER
+        h[10:12] = struct.pack('>H', csum(bytes(h)))
+        return bytes(h + t)
+
+
 def relay(sock, hub):
     """The game relay: HELLO <token> pairs the two calls of a game, then each datagram goes to the other side."""
     while True:
@@ -1030,7 +1344,17 @@ def relay(sock, hub):
                                          daemon=True).start()
                 continue
             to = hub.relay_to(addr, len(data))
-            if to:
+            two = to and hub.two_callers(addr)
+            if two:
+                try:
+                    out = two.feed(addr, data)
+                except Exception as e:  # what a player sends must not end the other games
+                    log(f'TWO CALLERS {addr[0]}: {type(e).__name__}, call ended')
+                    hub.end_call('%s:%d' % addr)
+                    continue
+                for dest, d in out:
+                    sock.sendto(d, dest)
+            elif to:
                 sock.sendto(data, to)
         except OSError:  # one datagram that can't be sent must not end every game
             if sock.fileno() < 0:

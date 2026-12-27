@@ -10,6 +10,8 @@ import urllib.request
 from contextlib import redirect_stdout
 
 import netlink_zone as nz
+import random
+import struct
 
 SATURN_UA = 'Mozilla/2.0 (compatible; PlanetWeb/1.114 Rally; SEGA Saturn; TV; 640,480)'
 
@@ -149,7 +151,8 @@ class Zone(unittest.TestCase):
             self.assertIsNone(dial('127.0.0.1', n))
         t1 = dial('127.0.0.1', '9839')  # an old ID in the dial box
         gid = game(t1)
-        self.assertIn(f'alice is dialing: leave the chat with Wait to play (game {gid})', self.read(w))
+        self.assertIn(f'alice is dialing: leave the chat with Dial (then both pick the same course) or '
+                      f'Wait to play (game {gid})', self.read(w))
         self.assertIsNone(dial('10.0.0.9', '9839'))  # somebody who wasn't in the chat
         hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
         hub.chatted['10.0.0.3'] = ('#rally', 'carol', time.time())
@@ -232,6 +235,125 @@ class Zone(unittest.TestCase):
         self.assertEqual(peer.recvfrom(64), (b'from the caller', ('127.0.0.1', nz.CALL_UDP)))
         peer.sendto(b'from kronos', ('127.0.0.1', nz.CALL_UDP))
         self.assertEqual(call.recv(64), b'from kronos')
+
+    def callers(self):
+        """Two Daytona callers matched by the zone: their addresses and TwoCallers."""
+        a, b = ('1.1.1.1', 1000), ('2.2.2.2', 2000)
+        gid = self.hub.create_game(a[0], 'daytona')
+        self.hub.hello(self.hub.dial(a[0], gid), a)
+        self.hub.hello(self.hub.dial(b[0], gid), b)
+        return a, b, self.hub.two_callers(a)
+
+    def test_only_two_daytona_callers_are_translated(self):
+        a, b, two = self.callers()
+        self.assertIsNotNone(two)
+        self.assertIs(two, self.hub.two_callers(b))
+        gid = self.hub.create_game(a[0], 'segarally')
+        self.hub.hello(self.hub.dial(a[0], gid), a)
+        self.hub.hello(self.hub.dial(b[0], gid), b)
+        self.assertEqual(self.hub.relay_to(a), b)
+        self.assertIsNone(self.hub.two_callers(a))
+        t = self.hub.dial(a[0], self.hub.create_game(a[0], 'daytona'))  # answered by a waiting player
+        self.hub.hello(t, a)
+        self.hub.hello(self.hub.answer(t, b[0]), b)
+        self.assertEqual(self.hub.relay_to(a), b)
+        self.assertIsNone(self.hub.two_callers(a))
+
+    def test_two_callers(self):
+        a, b, two = self.callers()
+        sent, got = {a: 0, b: 0}, {a: b'', b: b''}
+        heard = {a: 0, b: 0}
+
+        def say(who, data):
+            """Modem bytes from one player; got collects what each receives."""
+            out = two.feed(who, data + nz.DATA + str(sent[who]).encode())
+            sent[who] += 1
+            for to, d in out:
+                pay, _, n = d.split(nz.PACKET)[0].rpartition(nz.DATA)
+                if int(n) == heard[to]:
+                    heard[to] += 1
+                    got[to] += pay
+
+        def frames(who):
+            f = [nz.unstuff(x) for x in got[who].split(b'\x7e') if x]
+            got[who] = b''
+            for x in f:
+                self.assertEqual(nz.fcs16(x), 0xf0b8)
+            return [x[:-2] for x in f]
+
+        def tcp(port, seq, ack, flags, data=b''):
+            p = bytearray(nz.ip_packet(3000, seq, ack, flags, data))
+            p[12:16], p[16:20], p[20:22] = nz.CALLER, nz.WAITER, struct.pack('>H', port)
+            return nz.stuff(b'\x21' + p)
+
+        # each asks for the caller's address; the other must hear the waiter's, and its answer come back right
+        say(a, nz.stuff(b'\x80\x21\x01\x01\x00\x0a\x03\x06' + nz.CALLER))
+        self.assertEqual(frames(b), [b'\x80\x21\x01\x01\x00\x0a\x03\x06' + nz.WAITER])
+        say(b, nz.stuff(b'\x80\x21\x02\x01\x00\x0a\x03\x06' + nz.WAITER))
+        self.assertEqual(frames(a), [b'\x80\x21\x02\x01\x00\x0a\x03\x06' + nz.CALLER])
+
+        # the first connection, as recorded from a caller; the answer is what a real waiting game sent
+        w = nz.words
+        fields = [w(0x50, 0xffffffff)[:4], b'\xff' * 8 + w(200) + bytes(64), b"I'm a new player!\0\0\0", b'\0\xad\xbe\xef',
+                  w(0x4b8), w(0x12345678), b'', b'', b'']
+        blob = w(4, 1) + b''.join(w(len(f)) + f for f in fields)
+        rest = w(0x4b8, 4, 0, 0, 0, 0, 0xffffffff, 0, 0x12345678, 0x12345678, 0)
+        stream = w(1) + w(0x29a, 0x10006) + w(len(blob)) + blob + rest
+        fields[3], fields[4] = b'MISSING OPPONENT VALUE!\0', bytes(4)
+        blob = w(4, 1) + b''.join(w(len(f)) + f for f in fields)
+        answer = w(1) + w(0x29a, 0x10006) + w(len(blob)) + blob + w(0, 0, 0, 0x12345678, 0x12345678)
+        reply = {a: b'', b: b''}
+        for who in (a, b):
+            say(who, tcp(1024, 5000, 0, 2))
+            p = frames(who)[0][1:]
+            self.assertEqual(struct.unpack('>HHIIB', p[20:33]) + (p[33],), (3000, 1024, 1000, 5001, 0x50, 0x12))
+            self.assertEqual((nz.csum(p[:20]), p[12:16]), (0, nz.WAITER))
+            say(who, tcp(1024, 5001, 1001, 0x10))
+        for k in range(0, len(stream), 32):
+            for who in (a, b):
+                say(who, tcp(1024, 5001 + k, 1001 + len(reply[who]), 0x18, stream[k:k + 32]))
+                for to in (a, b):
+                    for p in frames(to):
+                        if p[1:][33] & 1:
+                            self.assertEqual(reply[to], answer)
+                        reply[to] += p[1:][40:]
+        self.assertEqual(reply, {a: answer, b: answer})
+
+        # the second connection: each SYN is the answer to the other's
+        say(a, tcp(1025, 7000, 0, 2))
+        self.assertEqual(got[b], b'')
+        say(b, tcp(1026, 9000, 0, 2))
+        for who, port, seq, ack in ((a, 1025, 9000, 7001), (b, 1026, 7000, 9001)):
+            p = next(p[1:] for p in frames(who) if p[1:][22:24] == struct.pack('>H', port))
+            self.assertEqual(struct.unpack('>HHIIB', p[20:33]) + (p[33],), (3000, port, seq, ack, 0x50, 0x12))
+        say(a, tcp(1025, 7001, 9001, 0x18, b'x'))
+        p = next(p[1:] for p in frames(b) if p[1:][22:24] == struct.pack('>H', 1026))
+        self.assertEqual((struct.unpack('>HHII', p[20:32]), p[40:]), ((3000, 1026, 7001, 9001), b'x'))
+
+        # the race program: untouched, flag bytes included; and a repeated datagram is not delivered twice
+        say(a, b'a' * 16)
+        got[b] = b''
+        race = bytes.fromhex('0000800000020000 8b7e')
+        say(a, race)
+        sent[a] -= 1
+        say(a, race)
+        self.assertEqual(got[b], race)
+
+    def test_two_callers_take_any_datagram(self):
+        r = random.Random(1)
+        for _ in range(300):
+            a, b, two = self.callers()
+            for n in range(12):
+                p = bytearray(nz.ip_packet(1024, 5, 5, r.choice((2, 16, 17, 24)), bytes(r.randrange(40))))
+                p[20:24] = p[22:24] + p[20:22]
+                for _ in range(r.randrange(4)):
+                    p[r.randrange(len(p))] = r.choice((0, 1, 2, 0x45, 0x50, 0xff))
+                p = r.choice((b'\x21', b'\x80\x21', b'\xff\x03\x00\x21')) + p
+                d = nz.stuff(p[:r.choice((len(p), r.randrange(len(p) + 1)))])
+                two.feed(r.choice((a, b)), d + nz.DATA + r.choice((str(n), '999999999', '', 'x')).encode())
+        a, b, two = self.callers()
+        d = b'\x7e'.join([nz.stuff(b'\xc0\x21')[1:-1]] * 200) + b'\x7e'
+        self.assertLess(sum(len(x) for _, x in two.feed(a, d + nz.DATA + b'0')), 20 * len(d))  # no packet flood
 
     def test_ring_stops_when_the_caller_hangs_up(self):
         srv, _, _, hello, _ = self.ring_setup()
