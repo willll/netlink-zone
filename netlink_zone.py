@@ -11,7 +11,8 @@ the opponent, who waits (the game's Wait, on an emulator). The caller's modem si
 emulator_modem.py for an emulator) asks GET /netlink/dial?number=<what was dialed> what the call is:
 "relay <UDP port> <token>" for a game, or 404 for an ordinary call. It then sends "HELLO <token>" to the relay
 port; once both players are there the relay answers "MATCH" and forwards every datagram to the other side. Two Daytona
-callers are joined too: the zone plays the waiting side for each until the race program starts (TwoCallers).
+callers are joined too, as an experiment: the zone plays the waiting side for each until the race program starts
+(TwoCallers), but both are then player 1 and don't share a race.
 Players never reach each other directly.
 
     python3 netlink_zone.py --ip <this server's public IPv4>      # HTTP on 80 needs root or CAP_NET_BIND_SERVICE
@@ -208,8 +209,7 @@ class Hub:
             token = secrets.token_hex(8)
             calls.append(token)
             self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None, 'since': now}
-        how = 'Dial (then both pick the same course) or Wait' if g['game'] == TWO_CALLERS_GAME else 'Wait'
-        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with {how} to play (game {number})')
+        self._announce(members, g['game'], f'{g["nick"]} is dialing: leave the chat with Wait to play (game {number})')
         return token
 
     def hello(self, token, addr):
@@ -706,16 +706,12 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 
 def game_page(game, gid, text):
     """How to start game gid: its caller dials, and the zone rings the player who waits."""
-    opponent = 'The opponent goes to the chat and presses Wait there.'
-    if game == TWO_CALLERS_GAME:
-        opponent = ('The opponent goes to the chat and presses Dial or Wait there.</P>\n<P><B>If both players Dial, '
-                    'agree on a course first and both pick it</B>: with different picks each console races alone.</P>\n<P>')
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Start</FONT></A></P>
 <P>Start is for the caller: on the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit
-but 0 first (the game remembers it). {opponent} Only an emulator can Wait: a real Saturn needs a phone line that
-rings.</P>''')
+but 0 first (the game remembers it). The opponent goes to the chat and presses Wait there. Only an emulator can Wait:
+a real Saturn needs a phone line that rings. If both players Dial, each races alone.</P>''')
 
 
 def games_page(rooms):

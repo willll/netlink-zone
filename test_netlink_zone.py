@@ -151,8 +151,7 @@ class Zone(unittest.TestCase):
             self.assertIsNone(dial('127.0.0.1', n))
         t1 = dial('127.0.0.1', '9839')  # an old ID in the dial box
         gid = game(t1)
-        self.assertIn(f'alice is dialing: leave the chat with Dial (then both pick the same course) or '
-                      f'Wait to play (game {gid})', self.read(w))
+        self.assertIn(f'alice is dialing: leave the chat with Wait to play (game {gid})', self.read(w))
         self.assertIsNone(dial('10.0.0.9', '9839'))  # somebody who wasn't in the chat
         hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
         hub.chatted['10.0.0.3'] = ('#rally', 'carol', time.time())

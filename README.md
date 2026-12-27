@@ -21,7 +21,7 @@ The game itself is a modem call, carried over the internet by the
 
 One player is the **caller** (the chat page's **Dial**), the other **waits** (**Wait**): the game needs one of each.
 Only an emulator can wait: a real Saturn answers when its phone line rings, which the bridge can't do. So: a Saturn or
-an emulator calls, an emulator waits. Two callers can play only Daytona, see below.
+an emulator calls, an emulator waits. Two callers are experimental, see below.
 
 1. Both players enter the chat from the same game's lobby.
 2. One presses **Wait** there. Then the other presses **Dial** and dials whatever short number is in the box, except
@@ -42,15 +42,18 @@ room for a newer one once its player has 4 open.
 
 The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"` in its `data/config.json`.
 
-### Two callers (Daytona)
+### Two callers (Daytona): experimental
 
-Two real Saturns both press **Dial**. Each game expects the other to wait, so the zone plays the waiting side for both
-until the race program starts, then only forwards. Both games are then player 1:
+Two real Saturns can only press **Dial**. Each game then expects the other to answer, so the zone plays the waiting side
+for both until the race program starts, then only forwards. This connects them, but it is not a proper shared race yet:
 
-- **Pick the same course on both.** With different picks each console loads its own, and the race is broken.
-- A close finish or a collision can look different on the two screens.
+- Dial always makes the game player 1, so both are player 1. With different course picks each loads its own course.
+- Between two emulators, on the same course, each saw the other's car. Between two real Saturns the call held, but the
+  players could not see each other's cars. A Saturn that dials and an emulator that waits do, through the same zone.
 
-Two real Saturns reached the race program this way, and two emulators raced. Other games' exchanges are not known: their callers get a plain relay.
+A proper race needs a caller and a player who waits, and a real Saturn only answers a line that rings. The game's other
+launch codes don't help: `mpathlaunch="1"` shows "Answering Phone..." but sends its modem no command, and Dial from the
+menu of code 2 makes the game player 1 again. Two callers in other games get a plain relay.
 
 ## Emulators
 
