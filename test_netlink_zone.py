@@ -235,6 +235,41 @@ class Zone(unittest.TestCase):
         peer.sendto(b'from kronos', ('127.0.0.1', nz.CALL_UDP))
         self.assertEqual(call.recv(64), b'from kronos')
 
+    def test_wait_on_a_saturn(self):
+        relay = ('127.0.0.1', self.relay.getsockname()[1])
+        self.assertIsNone(self.hub.dial('127.0.0.1', '0'))  # a direct call's code, until the Wait link is used
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/wait') as r:
+            self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.WAIT_PROGRAM))
+        self.assertEqual(self.get('/netlink/lobby/segarally/wait')[0], 404)
+        self.assertTrue(len(nz.WAIT_PROGRAM) % 4 == 0 and b'\\NDT0\r\0' in nz.WAIT_PROGRAM)
+        code, answer = self.get('/netlink/dial?number=0')
+        self.assertRegex(answer, r'^relay \d+ [0-9a-f]{16} ring$')
+        # A second one who waits gets its own game, and a caller from the chat finds one that waits.
+        self.hub.wait('3.3.3.3', 'daytona')
+        other = self.hub.dial('3.3.3.3', '00')
+        mine = answer.split()[2]
+        self.assertNotEqual(self.hub.tokens[mine]['id'], self.hub.tokens[other]['id'])
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as a, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as b:
+            for u in (a, b):
+                u.settimeout(3)
+            a.sendto(b'HELLO ' + mine.encode(), relay)
+            time.sleep(0.2)
+            self.hub.chatted['4.4.4.4'] = ('#daytona', 'dan', time.time())
+            self.hub.close_game(self.hub.tokens[other]['id'])
+            caller = self.hub.dial('4.4.4.4', '9839')
+            self.assertEqual(self.hub.tokens[caller]['id'], self.hub.tokens[mine]['id'])
+            b.sendto(b'HELLO ' + caller.encode(), relay)
+            self.assertEqual(b.recv(64), b'MATCH')
+            a.sendto(b'HELLO ' + mine.encode(), relay)
+            self.assertEqual(a.recv(64), b'MATCH')
+            b.sendto(b'from the caller', relay)
+            self.assertEqual(a.recv(64), b'from the caller')
+            self.assertIsNone(self.hub.two_callers(b.getsockname()))
+        # The caller first: the one who waits joins it.
+        caller = self.hub.dial('4.4.4.4', '9839')
+        self.assertFalse(self.hub.waits(caller))
+        self.assertEqual(self.hub.tokens[self.hub.dial('3.3.3.3', '0')]['id'], self.hub.tokens[caller]['id'])
+
     def callers(self):
         """Two Daytona callers matched by the zone: their addresses and TwoCallers."""
         a, b = ('1.1.1.1', 1000), ('2.2.2.2', 2000)

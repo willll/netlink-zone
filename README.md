@@ -20,8 +20,8 @@ The game itself is a modem call, carried over the internet by the
 `emulator_modem.py` for an emulator, and relayed by the zone:
 
 One player is the **caller** (the chat page's **Dial**), the other **waits** (**Wait**): the game needs one of each.
-Only an emulator can wait: a real Saturn answers when its phone line rings, which the bridge can't do. So: a Saturn or
-an emulator calls, an emulator waits. Two callers are experimental, see below.
+On a real Saturn, the chat's Wait answers only a phone line that rings, which the bridge can't do: in Daytona, it waits
+with the lobby page's own link instead, see [below](#waiting-on-a-real-saturn-daytona). The steps for a waiting emulator:
 
 1. Both players enter the chat from the same game's lobby.
 2. One presses **Wait** there. Then the other presses **Dial** and dials whatever short number is in the box, except
@@ -35,25 +35,37 @@ an emulator calls, an emulator waits. Two callers are experimental, see below.
 The zone must reach the waiting emulator: on the zone's own machine or network, or with TCP 65432 and UDP 20001
 forwarded to it. It carries one such game at a time, on UDP 20002.
 
-A game can also be opened on the lobby page (**Open a game**): its caller then presses **Start** there and dials. The
+A game can also be opened on the lobby page (**Open a game**): its caller then presses **Dial** there. The
 zone remembers which game's page each player opened, so any short number means that game; its ID always works. Two calls
 to one ID are connected to each other too, for programs that need no waiting side. Until someone dials it, a game makes
 room for a newer one once its player has 4 open.
 
 The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"` in its `data/config.json`.
 
+### Waiting on a real Saturn (Daytona)
+
+Two real Saturns raced each other this way, and a Saturn that waited raced an emulator that dialed. It needs the US disc
+of Daytona USA CCE NetLink Edition and a bridge with firmware that knows this call.
+
+1. The player who waits picks **Wait, on a real Saturn** on the Daytona lobby page (not in the chat). It takes about a
+   minute until the bridge is on the line: its yellow LED goes off, then on again.
+2. The other player enters the Daytona chat, presses **Dial** and dials as above. Either may come first: a caller waits
+   up to 2 minutes, a player who waits up to 10.
+
+How it works: the link sends a 300-byte program (`saturn_wait.s`), which the game's browser runs. It starts Wait from
+the player's own disc and, in memory only, adds `DT0` to the game's modem setup text. So the game calls `0`, its own
+bridge, before it waits. The bridge asks the zone about that call, gets `relay 20000 <token> ring`, and stays on the
+line. When the opponent is there it sends the Saturn the word `RING`, the game answers `ata`, the bridge sends
+`CONNECT`, and the game goes on as player 2.
+
+- After this Wait, the Dial of the game's own menu calls `0` too. To dial, go back to the web pages first.
+- The zone knows the player by address: two Saturns behind one public address can't use it on a zone on the internet.
+
 ### Two callers (Daytona): experimental
 
-Two real Saturns can only press **Dial**. Each game then expects the other to answer, so the zone plays the waiting side
-for both until the race program starts, then only forwards. This connects them, but it is not a proper shared race yet:
-
-- Dial always makes the game player 1, so both are player 1. With different course picks each loads its own course.
-- Between two emulators, on the same course, each saw the other's car. Between two real Saturns the call held, but the
-  players could not see each other's cars. A Saturn that dials and an emulator that waits do, through the same zone.
-
-A proper race needs a caller and a player who waits, and a real Saturn only answers a line that rings. The game's other
-launch codes don't help: `mpathlaunch="1"` shows "Answering Phone..." but sends its modem no command, and Dial from the
-menu of code 2 makes the game player 1 again. Two callers in other games get a plain relay.
+If both players dial, each game expects the other to answer, so the zone plays the waiting side for both until the race
+program starts, then only forwards. They connect, but both are player 1: two real Saturns could not see each other's
+cars. Two callers in other games get a plain relay.
 
 ## Emulators
 
