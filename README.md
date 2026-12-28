@@ -75,16 +75,16 @@ line. When the opponent is there it sends the Saturn the word `RING`, the game a
 
 ### Waiting on a real Saturn (the other games)
 
-Duke Nukem 3D has the same **Wait** and **Dial, on a real Saturn** links, with the same program: two real Saturns with US
-discs played two matches in a row on one call. Dialing again from Duke's own menu, once the call has ended, is not tried
-yet; if it fails, use the links again.
+Duke Nukem 3D and Saturn Bomberman have the same **Wait** and **Dial, on a real Saturn** links, with the same program:
+in each, two real Saturns with US discs played two matches in a row on one call. Dialing again from the game's own menu,
+once the call has ended, is not tried yet; if it fails, use the links again.
 
-Sega Rally, Saturn Bomberman and Virtual On don't have the links yet: the program is not tried on their discs. In these
-games a Saturn can wait if its disc is patched to add `DT0` to the game's modem setup text, as the DreamPi community
-does: open or join a game on the lobby page, then pick **Wait** there, or Wait in the chat. The zone takes the call to
-`0` as that player waiting. The other player dials with any disc. Checked only by the automated tests: no disc of these
-games has been tried. `rally` and `duke` are the lobby names the discs use; `bomberman` and `virtualon` are guesses, so
-a disc may open a lobby by another name (the log shows it).
+Sega Rally and Virtual On don't have the links yet: the program is not tried on their discs. In these games a Saturn can
+wait if its disc is patched to add `DT0` to the game's modem setup text, as the DreamPi community does: open or join a
+game on the lobby page, then pick **Wait** there, or Wait in the chat. The zone takes the call to `0` as that player
+waiting. The other player dials with any disc. Checked only by the automated tests: no disc of these games has been
+tried. `rally`, `duke` and `bomber` are the lobby names the discs use; `virtualon` is a guess, so its disc may open a
+lobby by another name (the log shows it).
 
 ### Two callers (Daytona): experimental
 
@@ -117,7 +117,7 @@ python3 netlink_zone.py --ip <public IPv4 of this machine>
   all three in the firewall.
 - `--ip` goes into the chat links, so it must be an address the Saturns can reach. The browser formats the
   chat server as `a.b.c.d:port`, so use an IPv4 address, not a name.
-- Options: `--rooms` (always listed, default `#daytona,#rally,#bomberman,#duke,#virtualon`), `--max-clients` (200),
+- Options: `--rooms` (always listed, default `#daytona,#rally,#bomber,#duke,#virtualon`), `--max-clients` (200),
   `--max-per-ip` (4), `--verbose` (also logs chat and every line sent).
 - Fixed limits, at the top of `netlink_zone.py`: 200 open games (4 per address), 200 web connections (16 per
   address, closed after 30 s of silence), and per chat client 10 rooms and 2 commands a second after the first 20.

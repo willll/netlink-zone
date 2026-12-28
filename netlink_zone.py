@@ -55,7 +55,7 @@ TWO_CALLERS_GAME = 'daytona'  # shortcut: the only game whose exchange TwoCaller
 WAIT_AGAIN = 3600  # seconds after its Wait link in which a Saturn's call to 0 means it waits
 # What the Wait link sends a real Saturn, built from saturn_wait.c (made for Daytona's disc and its browser)
 WAIT_GAME, WAIT_TYPE = 'daytona', 'application/x-planetweb-app-segasaturn'
-WAIT_LINKS = (WAIT_GAME, 'duke')  # Duke: the same program works on its disc, tried on two Saturns
+WAIT_LINKS = (WAIT_GAME, 'duke', 'bomber')  # the same program works on these discs, tried on two Saturns
 WAIT_PROGRAM = base64.b64decode('''
 0CXUJk8iQAsACUARjzlkA9Aj5//WI0AL5QBAFYsx0SLWImcScZxlEjZwiwPRIGcS0SBlEtIg0SHUITEoQSFBIWMTQRGNAXMB4wFDEI8f4ADR
 F9IcIXLRF9cbIVLREiFicZwhIuEI0hlBEAN8MgwiMI/5cAGRD2AQyxAhANEJQQsACdETYRJBCwAJr/4ACWFGIhKv2nIE/pIGBqnsBgEuLAYG
@@ -1476,7 +1476,7 @@ def main():
     p.add_argument('--http-port', type=int, default=80)
     p.add_argument('--irc-port', type=int, default=6667)
     p.add_argument('--relay-port', type=int, default=20000, help='UDP port of the game relay')
-    p.add_argument('--rooms', default='#daytona,#rally,#bomberman,#duke,#virtualon', help='rooms always listed, comma separated')
+    p.add_argument('--rooms', default='#daytona,#rally,#bomber,#duke,#virtualon', help='rooms always listed, comma separated')
     p.add_argument('--max-clients', type=int, default=200)
     p.add_argument('--max-per-ip', type=int, default=4)
     p.add_argument('--control-port', type=int, default=8090, help='TCP port of the control page, 0 for none')

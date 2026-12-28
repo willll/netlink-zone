@@ -241,8 +241,9 @@ class Zone(unittest.TestCase):
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/wait') as r:
             self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.WAIT_PROGRAM))
         self.assertEqual(self.get('/netlink/lobby/segarally/wait')[0], 404)
-        for page in ('index.html', 'create'):  # Duke has the same links
-            self.assertIn('<A HREF="wait">', self.get(f'/netlink/lobby/duke/{page}')[1])
+        for page in ('index.html', 'create'):  # these games have the same links
+            for game in ('duke', 'bomber'):
+                self.assertIn('<A HREF="wait">', self.get(f'/netlink/lobby/{game}/{page}')[1])
             self.assertNotIn('<A HREF="wait">', self.get(f'/netlink/lobby/rally/{page}')[1])
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/duke/wait') as r:
             self.assertEqual(r.read(), nz.WAIT_PROGRAM)
@@ -328,7 +329,7 @@ class Zone(unittest.TestCase):
     def test_wait_in_the_other_games(self):
         """Their discs, patched to call 0 to wait, need no Wait link: the lobby page or the chat tells the game."""
         hub, me, port = self.hub, '127.0.0.1', 0
-        for game in ('rally', 'bomberman', 'duke', 'virtualon'):
+        for game in ('rally', 'bomber', 'duke', 'virtualon'):
             gid = self.get(f'/netlink/lobby/{game}/create')[1].split('Game ID: ')[1][:4]
             hub.expect('10.0.2.2', gid)  # who joined it on the lobby page
             for again in (False, True):  # then a rematch from the games' own menus
