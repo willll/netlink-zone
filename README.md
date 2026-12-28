@@ -75,16 +75,29 @@ line. When the opponent is there it sends the Saturn the word `RING`, the game a
 
 ### Waiting on a real Saturn (the other games)
 
-Duke Nukem 3D and Saturn Bomberman have the same **Wait** and **Dial, on a real Saturn** links, with the same program:
-in each, two real Saturns with US discs played two matches in a row on one call. Dialing again from the game's own menu,
-once the call has ended, is not tried yet; if it fails, use the links again.
+Every game's lobby has the same **Wait** and **Dial, on a real Saturn** links, with the same program. In Duke Nukem 3D
+and in Saturn Bomberman, two real Saturns with US discs played two matches in a row on one call. Dialing again from the
+game's own menu, once the call has ended, is not tried yet; if it fails, use the links again.
 
-Sega Rally and Virtual On don't have the links yet: the program is not tried on their discs. In these games a Saturn can
-wait if its disc is patched to add `DT0` to the game's modem setup text, as the DreamPi community does: open or join a
-game on the lobby page, then pick **Wait** there, or Wait in the chat. The zone takes the call to `0` as that player
-waiting. The other player dials with any disc. Checked only by the automated tests: no disc of these games has been
-tried. `rally`, `duke` and `bomber` are the lobby names the discs use; `virtualon` is a guess, so its disc may open a
-lobby by another name (the log shows it).
+In Sega Rally, two real Saturns connected and kept exchanging data without a freeze until they were switched off after 3
+minutes; a whole race is not confirmed yet. Virtual On: not tried yet. If the console stays black or freezes after the
+link, switch it off and on: the program is only in memory.
+
+A disc patched to add `DT0` to the game's modem setup text, as the DreamPi community does, can wait without the link:
+open a game on the lobby page or enter the chat, then pick Wait in the chat. The zone takes the call to `0` as that
+player waiting. Checked only by the automated tests.
+
+`daytona`, `rally`, `duke` and `bomber` are the lobby names the discs use; `virtualon` is a guess, so its disc may open
+a lobby by another name (the log shows it).
+
+### Japanese SegaNet games
+
+An original Japanese disc first calls Sega's matching server, which is gone, and the zone doesn't replace it. Discs patched
+by the DreamPi community dial a code instead, and the zone understands it: no lobby, no browser. The player who waits
+enters `sp` as the code name, the other `mp#nxx#`, with the game's number from the code name screen; both pick challenge.
+The zone joins a call to `#0xx#` with one to `#nxx#` for the same game `xx`, whoever comes first. A game waits 2 minutes at
+most. Players of the DreamPi matching service are not on the zone, nor the other way round. US discs patched the same way
+work too. Checked only by the automated tests: no such disc has been tried.
 
 ### Two callers (Daytona): experimental
 

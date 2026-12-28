@@ -240,11 +240,9 @@ class Zone(unittest.TestCase):
         self.assertIsNone(self.hub.dial('127.0.0.1', '0'))  # a direct call's code, until the Wait link is used
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/wait') as r:
             self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.WAIT_PROGRAM))
-        self.assertEqual(self.get('/netlink/lobby/segarally/wait')[0], 404)
-        for page in ('index.html', 'create'):  # these games have the same links
-            for game in ('duke', 'bomber'):
+        for page in ('index.html', 'create'):  # every game has the same links
+            for game in ('duke', 'bomber', 'rally', 'any-other-name'):
                 self.assertIn('<A HREF="wait">', self.get(f'/netlink/lobby/{game}/{page}')[1])
-            self.assertNotIn('<A HREF="wait">', self.get(f'/netlink/lobby/rally/{page}')[1])
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/duke/wait') as r:
             self.assertEqual(r.read(), nz.WAIT_PROGRAM)
         self.assertTrue(self.hub.waits(self.hub.dial('127.0.0.1', '0')))
@@ -290,7 +288,6 @@ class Zone(unittest.TestCase):
         self.hub.wait('127.0.0.1', 'daytona')  # it waited before: the Dial link ends that
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/dial') as r:
             self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.DIAL_PROGRAM))
-        self.assertEqual(self.get('/netlink/lobby/segarally/dial')[0], 404)
         self.assertIsNone(self.hub.dial('127.0.0.1', '0'))
         code, answer = self.get('/netlink/dial?number=7')  # without having been in the chat
         self.assertRegex(answer, r'^relay \d+ [0-9a-f]{16}$')
@@ -345,6 +342,44 @@ class Zone(unittest.TestCase):
         hub.chatted = {'10.0.2.3': ('#duke', 'eve', time.time()), '10.0.2.4': ('#daytona', 'fay', time.time())}
         self.assertTrue(hub.waits(hub.dial('10.0.2.3', '0')))
         self.assertIsNone(hub.dial('10.0.2.4', '0'))  # Daytona: only after its Wait link
+
+    def test_codes_of_patched_discs(self):
+        """Japanese SegaNet games: no lobby, no browser. #0xx# waits for a caller of #nxx#."""
+        hub, n = self.hub, [0]
+
+        def call(ip, code):
+            code_, body = self.get(f'/netlink/dial?number={code.replace("#", "%23")}&ip={ip}')
+            self.assertEqual(code_, 200)
+            return ip, body.split()[2], body.endswith(' ring')
+
+        def meet(first, second):
+            (a, ta, wa), (b, tb, wb) = first, second
+            self.assertNotEqual(wa, wb)
+            n[0] += 1
+            self.assertIsNone(hub.hello(ta, (a, n[0])))
+            n[0] += 1
+            self.assertEqual(hub.hello(tb, (b, n[0])), (a, n[0] - 1))
+
+        w = call('127.0.0.1', '#012#')
+        game = lambda c: hub.tokens[c[1]]['id']
+        self.assertTrue(w[2])
+        self.assertNotEqual(game(call('10.0.3.4', '#113#')), game(w))  # another game
+        self.assertNotEqual(game(call('10.0.3.5', '#012#')), game(w))  # two who wait
+        meet(w, call('10.0.3.2', '#112#'))
+        c = call('10.0.3.2', '#112#')  # who dials first doesn't matter, and nobody is tied to its last opponent
+        self.assertEqual(game(c), next(g for g, v in hub.games.items() if v['by'] == '10.0.3.5'))
+        hub.games.clear(), hub.tokens.clear()
+        c = call('10.0.3.2', '#112#')
+        self.assertNotEqual(game(call('10.0.3.6', '#112#')), game(c))  # two who dial
+        meet(c, call('10.0.3.7', '#012#'))
+        hub.games.clear(), hub.tokens.clear()  # 10.0.3.6 still calls
+        (ip, tw, _), (_, tc, _) = call('10.0.3.8', '#012#'), call('10.0.3.8', '#112#')  # two Saturns behind one address
+        self.assertIsNone(hub.hello(tw, (ip, 91)))
+        self.assertIsNone(hub.hello(tc, (ip, 92)))  # until 91 is heard again: it could be this Saturn's last call
+        self.assertEqual(hub.hello(tw, (ip, 91)), (ip, 92))
+        self.assertEqual((hub.rivals, hub.chatted), ({}, {}))
+        for bad in ('#12#', '#1234#', '#1*2*3*4#', '#١١١#'):
+            self.assertIsNone(hub.dial('10.0.3.9', bad))
 
     def test_choose_an_opponent(self):
         """The Dial link of a game's page calls that game, not the first one waiting."""

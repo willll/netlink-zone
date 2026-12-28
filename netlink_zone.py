@@ -44,6 +44,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 GAME = re.compile(r'[a-z0-9_-]{1,16}')  # lobby path: /netlink/lobby/<game>/
 NICK = re.compile(r'[A-Za-z\[\]\\`_^{|}][A-Za-z0-9\[\]\\`_^{|}-]{0,15}')
 ROOM = re.compile(r'[#&][^\x00\x07\r\n ,:]{1,31}')
+CODE = re.compile(r'#(\d)(\d\d)#', re.A)  # what discs patched by the DreamPi community dial: role, game
 MAX_LINE = 512  # RFC 1459, CR LF included
 GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
 CALL_WAIT = 120  # seconds a dialed call waits on the relay for its opponent
@@ -53,9 +54,9 @@ HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
 TWO_CALLERS_GAME = 'daytona'  # shortcut: the only game whose exchange TwoCallers knows; others need a recording
 WAIT_AGAIN = 3600  # seconds after its Wait link in which a Saturn's call to 0 means it waits
-# What the Wait link sends a real Saturn, built from saturn_wait.c (made for Daytona's disc and its browser)
+# What the Wait link sends a real Saturn, built from saturn_wait.c (made for Daytona's disc and its
+# browser; Duke's, Bomberman's and Rally's run it unchanged, so every lobby offers it)
 WAIT_GAME, WAIT_TYPE = 'daytona', 'application/x-planetweb-app-segasaturn'
-WAIT_LINKS = (WAIT_GAME, 'duke', 'bomber')  # the same program works on these discs, tried on two Saturns
 WAIT_PROGRAM = base64.b64decode('''
 0CXUJk8iQAsACUARjzlkA9Aj5//WI0AL5QBAFYsx0SLWImcScZxlEjZwiwPRIGcS0SBlEtIg0SHUITEoQSFBIWMTQRGNAXMB4wFDEI8f4ADR
 F9IcIXLRF9cbIVLREiFicZwhIuEI0hlBEAN8MgwiMI/5cAGRD2AQyxAhANEJQQsACdETYRJBCwAJr/4ACWFGIhKv2nIE/pIGBqnsBgEuLAYG
@@ -236,6 +237,19 @@ class Hub:
             log(f'GAME {player} opened {game} game {gid} from the chat')
         return gid, members
 
+    def _code_game(self, player, game, now, waits):  # lock held
+        """The same for a disc patched to dial a code: with whoever dialed the same code in the other role, no lobby needed."""
+        ringing = {c['id'] for c in self.tokens.values() if bool(c.get('waits')) != waits and
+                   now - c['at'] <= (HELLO_LOST if c['addr'] else ANSWER_TIME)}
+        here = [(gid, g) for gid, g in self.games.items() if g['game'] == game]
+        for gid, g in here:
+            if gid in ringing and len(g['calls']) < 2:
+                return gid, ()
+        for gid, g in here:
+            if g['by'] == player and not set(g['calls']) - {player}:
+                return gid, ()
+        return self._new_game(player, game, self.nick_of(player))
+
     def open_games(self, game):
         """Games still waiting for a player: [(id, nick)]."""
         with self.lock:
@@ -247,7 +261,8 @@ class Hub:
         or more) from a player with a game pending: whatever the game's dial box holds, even nothing or an old
         "#a*b*c*d#" code; or a short number from a player who was just in the chat (_chat_game); else None (an
         ordinary call: the browser dials its full phone number). 0 is a Saturn that waits, if it got WAIT_PROGRAM or
-        plays another game than WAIT_GAME (from a disc patched to call 0): its token has 'waits'. The same player
+        plays another game than WAIT_GAME (from a disc patched to call 0): its token has 'waits'. So has #0xx#, which
+        meets a caller of #nxx#, n not 0 (discs patched by the DreamPi community; xx: the game). The same player
         dialing again is the game redialing, or a second player behind the same address: hello() tells them apart."""
         now, members = time.time(), ()
         with self.lock:
@@ -256,13 +271,18 @@ class Hub:
             game = (self.games[self.pending[player][0]]['game'] if player in self.pending else
                     self.chatted.get(player, ('',))[0][1:])
             waits = number in ('0', '00') and (player in self.waiting or game not in ('', WAIT_GAME))
-            if waits:
+            code = CODE.fullmatch(number)
+            if code:
+                waits = code[1] == '0'
+            elif waits:
                 if player in self.waiting:
                     self.waiting[player] = now
                 if player in self.chatted:
                     self.chatted[player] = (*self.chatted[player][:2], now)
             if number not in self.games and not phone and player in self.pending:
                 number = self.pending[player][0]
+            elif code:
+                number, members = self._code_game(player, 'code-' + code[2], now, waits)
             elif number not in self.games and not phone and number.isdigit() and (waits or number not in ('0', '00')):
                 number, members = self._chat_game(player, now, waits)  # not a direct call's code: that one is meant
             g = self.games.get(number)
@@ -308,7 +328,7 @@ class Hub:
             if call['game'] == TWO_CALLERS_GAME and not (c.get('waits') or other.get('waits')):
                 call['two'] = TwoCallers(addr, other['addr'])
             p, q = c['player'], other['player']
-            if p != q and call['game'] != '?':
+            if p != q and call['game'] != '?' and not call['game'].startswith('code-'):  # a code needs no memory
                 for one, two in ((p, q), (q, p)):
                     self.rivals[one] = (two, now)
                     nick = self.chatted[one][1] if one in self.chatted else self.nick_of(one)
@@ -784,8 +804,8 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 <P>Community NetLink lobby. Open a game and give its ID to your opponent, or join one.</P>
 <P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
 {waiting}
-{WAIT_LINK + DIAL_LINK + '<P>This Dial calls the first player who waits. To choose one, open their game above.</P>'
- if game in WAIT_LINKS else ''}
+{WAIT_LINK}{DIAL_LINK}
+<P>This Dial calls the first player who waits. To choose one, open their game above.</P>
 <P><A HREF="index.html">Refresh</A></P>
 <P><A HREF="{html.escape(url)}"><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
 <P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
@@ -793,17 +813,14 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 
 def game_page(game, gid, text):
     """How to start game gid: its caller dials, and the zone rings the player who waits."""
-    saturn, note = ((DIAL_LINK + WAIT_LINK + '<P>On an emulator:</P>', '') if game in WAIT_LINKS else
-                    ('', '''<P><A HREF="file://xs028000.exe" mpathlaunch="8"><FONT SIZE=5>Wait</FONT></A></P>
-<P>Wait works on an emulator, or on a Saturn with a disc patched to call 0. An original disc can only dial.</P>'''))
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P>One player dials, the other waits: if both Dial, each races alone.</P>
-{saturn}
+{DIAL_LINK}{WAIT_LINK}
+<P>On an emulator:</P>
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Dial</FONT></A></P>
 <P>On the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit but 0 first (the game
-remembers it).</P>
-{note}''')
+remembers it).</P>''')
 
 
 def games_page(rooms):
@@ -845,8 +862,7 @@ def web_handler(ip, irc_port, hub, relay_port):
                 body = games_page(sorted(r['name'] for r in hub.rooms.values() if r['name'].startswith('#')))
                 return self.answer(200, 'text/html', body.encode())
             if parts[1:3] == ['netlink', 'lobby'] and len(parts) in (4, 5) and GAME.fullmatch(parts[3]) and \
-                    page in (None, '', 'index.html', 'test.html', 'create', 'join',
-                             *(('wait', 'dial') if parts[3] in WAIT_LINKS else ())):
+                    page in (None, '', 'index.html', 'test.html', 'create', 'join', 'wait', 'dial'):
                 game = parts[3]
                 hub.leave_rival(client)
                 if page in ('wait', 'dial'):
