@@ -1,7 +1,7 @@
 # NetLink Zone
 
 A community stand-in for the online lobby of the Sega Saturn NetLink games (Daytona USA CCE NetLink Edition,
-Sega Rally, Saturn Bomberman). The original service at `www.sega.com/netlink/lobby/...` shut down long ago.
+Sega Rally Championship Plus, Saturn Bomberman, Duke Nukem 3D, Virtual On). The original service at `www.sega.com/netlink/lobby/...` shut down long ago.
 
 Python, standard library only. `netlink_zone.py` runs three servers:
 
@@ -49,17 +49,42 @@ of Daytona USA CCE NetLink Edition and a bridge with firmware that knows this ca
 
 1. The player who waits picks **Wait, on a real Saturn** on the Daytona lobby page (not in the chat). It takes about a
    minute until the bridge is on the line: its yellow LED goes off, then on again.
-2. The other player enters the Daytona chat, presses **Dial** and dials as above. Either may come first: a caller waits
-   up to 2 minutes, a player who waits up to 10.
+2. The other player picks **Dial, on a real Saturn** on the same page, types any digit except `0` and presses **Dial**.
+   Dial in the chat works too, but without the error correction below. Either may come first: a caller waits up to 2
+   minutes, a player who waits up to 10.
 
-How it works: the link sends a 300-byte program (`saturn_wait.s`), which the game's browser runs. It starts Wait from
+This Dial calls the first player who waits. To choose one, open their game in the lobby's list, then pick **Dial, on a
+real Saturn** on its page.
+
+After a race, keep the same roles and use **Wait** and **Dial** in the game's own menu: for an hour from the race's
+start, the zone connects the same two players again. Loading a lobby page ends that, for both.
+
+How it works: the link sends a 1368-byte program (`saturn_wait.c`), which the game's browser runs. It starts Wait from
 the player's own disc and, in memory only, adds `DT0` to the game's modem setup text. So the game calls `0`, its own
 bridge, before it waits. The bridge asks the zone about that call, gets `relay 20000 <token> ring`, and stays on the
 line. When the opponent is there it sends the Saturn the word `RING`, the game answers `ata`, the bridge sends
 `CONNECT`, and the game goes on as player 2.
 
-- After this Wait, the Dial of the game's own menu calls `0` too. To dial, go back to the web pages first.
+- Both links also turn on the modem's error correction (`&Q5`, `\N3`), which the game turns off: a damaged byte on the
+  phone line between a Saturn and its bridge makes both games stop for up to 1.4 seconds to synchronize again.
+- After a race the game restarts the disc, which would undo the change. Part of the program stays in memory, takes that
+  restart's place and loads the menu itself, so the change is there again. Tried in an emulator, not on a console yet.
+- After the Wait link, the Dial of the game's own menu calls `0` too, and after the Dial link its Wait waits for a line
+  that rings. To change roles, use Back To Web in that menu, then the other link.
 - The zone knows the player by address: two Saturns behind one public address can't use it on a zone on the internet.
+
+### Waiting on a real Saturn (the other games)
+
+Duke Nukem 3D has the same **Wait** and **Dial, on a real Saturn** links, with the same program: two real Saturns with US
+discs played two matches in a row on one call. Dialing again from Duke's own menu, once the call has ended, is not tried
+yet; if it fails, use the links again.
+
+Sega Rally, Saturn Bomberman and Virtual On don't have the links yet: the program is not tried on their discs. In these
+games a Saturn can wait if its disc is patched to add `DT0` to the game's modem setup text, as the DreamPi community
+does: open or join a game on the lobby page, then pick **Wait** there, or Wait in the chat. The zone takes the call to
+`0` as that player waiting. The other player dials with any disc. Checked only by the automated tests: no disc of these
+games has been tried. `rally` and `duke` are the lobby names the discs use; `bomberman` and `virtualon` are guesses, so
+a disc may open a lobby by another name (the log shows it).
 
 ### Two callers (Daytona): experimental
 
@@ -92,7 +117,7 @@ python3 netlink_zone.py --ip <public IPv4 of this machine>
   all three in the firewall.
 - `--ip` goes into the chat links, so it must be an address the Saturns can reach. The browser formats the
   chat server as `a.b.c.d:port`, so use an IPv4 address, not a name.
-- Options: `--rooms` (always listed, default `#daytona,#segarally,#bomberman`), `--max-clients` (200),
+- Options: `--rooms` (always listed, default `#daytona,#rally,#bomberman,#duke,#virtualon`), `--max-clients` (200),
   `--max-per-ip` (4), `--verbose` (also logs chat and every line sent).
 - Fixed limits, at the top of `netlink_zone.py`: 200 open games (4 per address), 200 web connections (16 per
   address, closed after 30 s of silence), and per chat client 10 rooms and 2 commands a second after the first 20.

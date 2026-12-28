@@ -8,7 +8,7 @@ JOIN/NAMES, PRIVMSG.
 
 Games: one player opens a game on the lobby page and gets a game ID, or presses Dial in the chat; the zone rings
 the opponent, who waits (the game's Wait on an emulator, the lobby's Wait link on a Saturn: see
-saturn_wait.s). The caller's modem side (the bridge for a Saturn,
+saturn_wait.c). The caller's modem side (the bridge for a Saturn,
 emulator_modem.py for an emulator) asks GET /netlink/dial?number=<what was dialed> what the call is:
 "relay <UDP port> <token>" for a game, with " ring" behind it if this side waits (its bridge sends the
 Saturn RING at MATCH), or 404 for an ordinary call. It then sends "HELLO <token>" to the relay
@@ -53,13 +53,29 @@ HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
 TWO_CALLERS_GAME = 'daytona'  # shortcut: the only game whose exchange TwoCallers knows; others need a recording
 WAIT_AGAIN = 3600  # seconds after its Wait link in which a Saturn's call to 0 means it waits
-# What the Wait link sends a real Saturn, built from saturn_wait.s (made for Daytona's disc and its browser)
+# What the Wait link sends a real Saturn, built from saturn_wait.c (made for Daytona's disc and its browser)
 WAIT_GAME, WAIT_TYPE = 'daytona', 'application/x-planetweb-app-segasaturn'
+WAIT_LINKS = (WAIT_GAME, 'duke')  # Duke: the same program works on its disc, tried on two Saturns
 WAIT_PROGRAM = base64.b64decode('''
-1B3QG0ALAAlAEYsrZAPlANYa0BhAC+f/QBWLI9EYYBLSGDAgixJQEdIXMCCLDtAXIQLQFxEB0RfSFyEixxxhA+MfYBYiAkMQj/tyBNET0BQh
-AtAUEQHRFGAQyxAhANAHQCsACdERYRJBCwAJr/4ACQYGqewGBq9EBgEuLAAoAAAAKAp0QBGJA9QW0QdAEQAJ1BbRFgAoCtQALgAABgACEAhS
-aWNoYXJk///+kgYAAmzSCmAi0QowEIsK0AoiAtIKxwthA+MPYBYiAkMQj/tyBNEGYBDLEAALIQAACQYCtrwGAr7ABgK+oAYCvpz///6SAAsA
-CdABAAsACQAJBgK+rEFUICZGMCZEMCZRNiZTMUUwVjEmQzFXMkwzTTFzNz01MHM4PTFcTkRUMA0A''')
+0CXUJk8iQAsACUARjzlkA9Aj5//WI0AL5QBAFYsx0SLWImcScZxlEjZwiwPRIGcS0SBlEtIg0SHUITEoQSFBIWMTQRGNAXMB4wFDEI8f4ADR
+F9IcIXLRF9cbIVLREiFicZwhIuEI0hlBEAN8MgwiMI/5cAGRD2AQyxAhANEJQQsACdETYRJBCwAJr/4ACWFGIhKv2nIE/pIGBqnsBgEuLAYG
+r0QAKAAABgADAAYAWAAGAFwwBgBcNAYAWAAGAFx8BgEA3AYAWqgGAQDUBgACEAYAAmwIUmljaGFyZNEXYhLRFzIQjyVx3GIS0RYyEIsg0RVi
+EtEVMhCPG+EA1hTiCGATQCHTEzAMB20zHCNxQhCP9nEC0xDhNNIQQRBnNCJwj/tyAdEF0g4hIpEGYBDLECEA0QxgEkArAAn+kgYCtrwGAr7A
+L4Yv5gYCvtwGAGEQBgBcOAYCvpwGAFxIBgK+rAYCvqAGAFww0wbSB2ExYR1gEyFIjwQgSUIQi/cACwAJAAvgASWJAAgALcbAL4bgAS+WL6Yv
+ti/GL9ZPIln30Rcgm90XYAfcFyEB2xctQeQB2BbaFyxRK2EocUoLAAkgCIsJ6P9gg08mbfZs9mv2avZp9gALaPZi0WHBYbHRDWiBISnSDDEg
+jexojSmYjetgg0oLZJMgCIvlr+To/yWJAAgliQAYJYkAHCWJACAliQAkBgBYjAAA/wAvhucAL5bmAC+m5QAvtuoAL8bpQC/WkXdPIthBf/yU
+dEgLLxKUcucA5gDlAEgLL6KUbecAL5LmAEgL5QCI/48K5wDgAH8ETyZt9mz2a/Zq9mn2AAto9pRbL5LmAEgL5QCI/43u5wCUVC+S5gBIC+UA
+iP+N5ucYlk2VTZRNSAsvooj/jd/gANkn2ifbKOwA7QCUQ+cAL9LmAOUASAt8ATygjQE9A4n0QBWPy+EClDbnAS8S5gBIC+UAiP+NwmGTnC6S
+IjycY7JCECEyj/txBOEAlBznAC8S5gBIC+UAiP+NsGnD0RM8EIvR0Q5iEtERMhCLp9ERYhLRETIQi6LREGIS0RAyEK+eACkCAHUABgBI/GAA
+MAAAgAtDEIBRAGMACAAGAFiwICgAAAADDUAlgYAAICjAAOEA0AMgKAp0QBGJAyAoBHgAUmlj0QZgEMgBj/ziASEg0gQiQGAQyAGL/AALAAkA
+CSAQAGMgEAAfL4YvlmlDL6ZqUy+2L8bRQk8iYhAiKIlvYBDI/ItshBGIUo9pcQFxA2IS0TwyEItjkW1BDtE66ADSOuQD2zohInGwIYJx4CGC
+ceAhguGcIYLhjCGC4gGRWyEgSwsACUsL5AfRMtAyIYHRMiGBQAsACSAIjUHiANEw3DCbSiEgZINgwuUAQAt4ATiwj/lkg9ss6EBgsmSD5QBA
+C3gBYIOIYI/35QDRJ+T/YhLRJyEi0SdiEtEnISLRJ2IS0SchItEnYhLRJyEi0SdiEtEnISLRJ2IS0SchItEnYhLRJyEi0SdgEkALAAmRFeUA
+5ABgEMsQIQDQI0ALAAnRImWjZJNgEk8mbPZr9mr2afZAK2j2APD+EACA/pIACQYAAhBoYXJkJf4AoAAAv/8GAFqEJdAABAYAWTwl+AAABgAM
+zAYAAxAGAFwwBgAAEAYABBAGAAAUBgAEFAYAABgGAAQYBgAAHAYABBwGAAAgBgAEIAYAACQGAAQkBgAAKAYABCgGAANAACgAAAYAXDQAAAAB
+AAAAAQALAAnQAQALAAkACQYCvqxBVCAmRjAmRDAmUTUmUzFFMFYxJkMxVzJMM00xczc9NTBzOD0xXE4zRFQwDQAAAAAAAAAA''')
+# The Dial link's: launch code 7 in place of 8, and no call to 0. What stays: the modem's error correction, off in the game.
+DIAL_PROGRAM = WAIT_PROGRAM.replace(b'\x08Ric', b'\x07Ric').replace(b'DT0\r\0', b'\r\0\0\0\0')
 RING_MAX = 4  # waiting players one call rings at once
 MAX_GAMES, GAMES_PER_IP = 200, 4  # games waiting for players: in all, and opened from one address
 WEB_TIMEOUT = 30  # seconds a web client may stay silent
@@ -103,6 +119,7 @@ class Hub:
         # call = {'id', 'game', 'at': start, 'bytes': {UDP address: relayed from it}}
         self.pending = {}  # player -> (game ID, time): the game whose page it opened last
         self.waiting = {}  # client IP -> time it got WAIT_PROGRAM: its game calls 0 to wait
+        self.rivals = {}  # player -> (whom it raced last, time): their games' own menus bring them together again
         self.chatted = {}  # client IP -> (room key, nick, time last heard there): who can dial from the chat
 
     # -- games: a player is who dials, as the zone sees it (its bridge, or an emulator's PPP address)
@@ -120,8 +137,11 @@ class Hub:
         for p, (gid, t) in list(self.pending.items()):
             if gid not in self.games or now - t > GAME_OPEN:
                 del self.pending[p]
+        for ip, (_, t) in list(self.rivals.items()):  # shortcut: counted from the race's start, not its end
+            if now - t > WAIT_AGAIN:
+                del self.rivals[ip]
         for ip, (_, _, t) in list(self.chatted.items()):
-            if now - t > GAME_OPEN:
+            if now - t > GAME_OPEN and ip not in self.rivals:
                 del self.chatted[ip]
         for ip, t in list(self.waiting.items()):
             if now - t > WAIT_AGAIN:
@@ -129,6 +149,13 @@ class Hub:
         for a, p in list(self.pairs.items()):
             if now - p[1] > RELAY_IDLE:
                 del self.pairs[a]
+
+    def leave_rival(self, player):
+        """player is back on the web pages: it and whom it raced last may meet anybody again."""
+        with self.lock:
+            rival = self.rivals.pop(player, ('',))[0]
+            if self.rivals.get(rival, ('',))[0] == player:
+                del self.rivals[rival]
 
     def expect(self, player, gid):
         """player opened game gid's page: its next game call is that game, whatever the dial box holds."""
@@ -171,20 +198,24 @@ class Hub:
             if c.room in c.rooms:
                 self.chatted[c.ip] = (c.room, c.nick, time.time())
 
-    def wait(self, ip, game):
-        """A Saturn at ip gets WAIT_PROGRAM from game's lobby: its game then calls 0 to wait for an opponent."""
+    def wait(self, ip, game, waits=True):
+        """A Saturn at ip gets WAIT_PROGRAM from game's lobby: its game then calls 0 to wait for an opponent. Or
+        DIAL_PROGRAM (not waits): it then dials any short number, as from the chat."""
         now = time.time()
         with self.lock:
             self._prune(now)
-            self.waiting[ip] = now
+            self.waiting.pop(ip, None)
+            if waits:
+                self.waiting[ip] = now
             nick = self.nick_of(ip) if ip not in self.chatted else self.chatted[ip][1]
             self.chatted[ip] = ('#' + game, nick, now)  # as if it had chatted: a caller from the room finds it
 
     def _chat_game(self, player, now, waits=False):  # lock held
         """player presses Dial after chatting: (game ID, chat clients to tell). The game of someone from the same
         room who is on the line or has opened one, else a new one; None if player wasn't in a game's room.
-        One who waits only joins a caller: two who wait would both be player 2.
-        shortcut: pairs whoever dials first; two couples in one room at once need game IDs from the lobby."""
+        One who waits only joins a caller: two who wait would both be player 2. After a race, only the same two meet.
+        shortcut: else pairs whoever dials first; to choose, open a game's page in the lobby."""
+        rival = self.rivals.get(player, (None,))[0]
         room, nick, _ = self.chatted.get(player, ('', '', 0))
         game = room[1:]
         if room[:1] != '#' or not GAME.fullmatch(game):
@@ -192,7 +223,8 @@ class Hub:
         ringing = {c['id'] for c in self.tokens.values() if c['player'] != player and not (waits and c.get('waits')) and
                    now - c['at'] <= (HELLO_LOST if c['addr'] else ANSWER_TIME)}
         here = [(gid, g) for gid, g in self.games.items()
-                if g['game'] == game and self.chatted.get(g['by'], ('',))[0] == room]
+                if g['game'] == game and self.chatted.get(g['by'], ('',))[0] == room and
+                (g['by'] in (player, rival) or not rival and g['by'] not in self.rivals)]
         for gid, g in here:
             if gid in ringing and (len(g['calls']) < 2 or player in g['calls']):
                 return gid, ()
@@ -214,16 +246,19 @@ class Hub:
         """A call to number: its relay token if number is an open game ID, or anything but a phone number (7 digits
         or more) from a player with a game pending: whatever the game's dial box holds, even nothing or an old
         "#a*b*c*d#" code; or a short number from a player who was just in the chat (_chat_game); else None (an
-        ordinary call: the browser dials its full phone number). 0 is a Saturn that waits, if it got WAIT_PROGRAM: its
-        token has 'waits'. The same player
+        ordinary call: the browser dials its full phone number). 0 is a Saturn that waits, if it got WAIT_PROGRAM or
+        plays another game than WAIT_GAME (from a disc patched to call 0): its token has 'waits'. The same player
         dialing again is the game redialing, or a second player behind the same address: hello() tells them apart."""
         now, members = time.time(), ()
         with self.lock:
             self._prune(now)
             phone = number.isdigit() and len(number) >= 7
-            waits = number in ('0', '00') and player in self.waiting
+            game = (self.games[self.pending[player][0]]['game'] if player in self.pending else
+                    self.chatted.get(player, ('',))[0][1:])
+            waits = number in ('0', '00') and (player in self.waiting or game not in ('', WAIT_GAME))
             if waits:
-                self.waiting[player] = now
+                if player in self.waiting:
+                    self.waiting[player] = now
                 if player in self.chatted:
                     self.chatted[player] = (*self.chatted[player][:2], now)
             if number not in self.games and not phone and player in self.pending:
@@ -272,6 +307,12 @@ class Hub:
                     'bytes': {addr: 0, other['addr']: 0}}
             if call['game'] == TWO_CALLERS_GAME and not (c.get('waits') or other.get('waits')):
                 call['two'] = TwoCallers(addr, other['addr'])
+            p, q = c['player'], other['player']
+            if p != q and call['game'] != '?':
+                for one, two in ((p, q), (q, p)):
+                    self.rivals[one] = (two, now)
+                    nick = self.chatted[one][1] if one in self.chatted else self.nick_of(one)
+                    self.chatted[one] = ('#' + call['game'], nick, now)
             self.pairs[addr] = [other['addr'], now, call]
             self.pairs[other['addr']] = [addr, now, call]
             for t in [t for t, o in self.tokens.items() if o['id'] == c['id']]:
@@ -289,7 +330,8 @@ class Hub:
                 return []
             c['rung'] = True
             room = sorted((-t, ip) for ip, (key, _, t) in self.chatted.items() if key == '#' + g['game'])
-            return [ip for _, ip in room if ip != c['player']][:RING_MAX]
+            rival = self.rivals.get(c['player'], (None,))[0]
+            return [ip for _, ip in room if (ip == rival if rival else ip != c['player'])][:RING_MAX]
 
     def answer(self, token, player=None):
         """Whether the call token still waits for an opponent; given the player who answers it, that player's token."""
@@ -727,8 +769,11 @@ PAGE = '''<HTML><HEAD><TITLE>{title}</TITLE></HEAD>
 
 
 WAIT_LINK = '''<P><A HREF="wait"><FONT SIZE=5>Wait, on a real Saturn</FONT></A></P>
-<P>The game starts and waits for its opponent, who presses Dial in the chat, up to 10 minutes. The chat's own Wait is for
-emulators. To Dial instead, come back to these pages: the Dial of the game's own menu won't work after this Wait.</P>'''
+<P>The game starts and waits up to 10 minutes for its opponent, who dials. After a race, the Wait of the game's own menu
+works too, but not its Dial: to dial, come back to these pages. The chat's own Wait is for emulators.</P>'''
+DIAL_LINK = '''<P><A HREF="dial"><FONT SIZE=5>Dial, on a real Saturn</FONT></A></P>
+<P>Fewer freezes in the race than with the chat's Dial. Type any digit but 0, then press Dial. After a race, the Dial of the
+game's own menu works too: it calls the same opponent.</P>'''
 
 
 def lobby_page(game, ip, irc_port, players, games=(), note=''):
@@ -739,7 +784,8 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 <P>Community NetLink lobby. Open a game and give its ID to your opponent, or join one.</P>
 <P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
 {waiting}
-{WAIT_LINK if game == WAIT_GAME else ''}
+{WAIT_LINK + DIAL_LINK + '<P>This Dial calls the first player who waits. To choose one, open their game above.</P>'
+ if game in WAIT_LINKS else ''}
 <P><A HREF="index.html">Refresh</A></P>
 <P><A HREF="{html.escape(url)}"><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
 <P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
@@ -747,10 +793,13 @@ def lobby_page(game, ip, irc_port, players, games=(), note=''):
 
 def game_page(game, gid, text):
     """How to start game gid: its caller dials, and the zone rings the player who waits."""
-    note = WAIT_LINK if game == WAIT_GAME else '<P>Only an emulator can Wait in this game.</P>'
+    saturn, note = ((DIAL_LINK + WAIT_LINK + '<P>On an emulator:</P>', '') if game in WAIT_LINKS else
+                    ('', '''<P><A HREF="file://xs028000.exe" mpathlaunch="8"><FONT SIZE=5>Wait</FONT></A></P>
+<P>Wait works on an emulator, or on a Saturn with a disc patched to call 0. An original disc can only dial.</P>'''))
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P>One player dials, the other waits: if both Dial, each races alone.</P>
+{saturn}
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Dial</FONT></A></P>
 <P>On the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit but 0 first (the game
 remembers it).</P>
@@ -796,11 +845,13 @@ def web_handler(ip, irc_port, hub, relay_port):
                 body = games_page(sorted(r['name'] for r in hub.rooms.values() if r['name'].startswith('#')))
                 return self.answer(200, 'text/html', body.encode())
             if parts[1:3] == ['netlink', 'lobby'] and len(parts) in (4, 5) and GAME.fullmatch(parts[3]) and \
-                    page in (None, '', 'index.html', 'test.html', 'create', 'join', 'wait' if parts[3] == WAIT_GAME else ''):
+                    page in (None, '', 'index.html', 'test.html', 'create', 'join',
+                             *(('wait', 'dial') if parts[3] in WAIT_LINKS else ())):
                 game = parts[3]
-                if page == 'wait':
-                    hub.wait(client, game)
-                    return self.answer(200, WAIT_TYPE, WAIT_PROGRAM)
+                hub.leave_rival(client)
+                if page in ('wait', 'dial'):
+                    hub.wait(client, game, page == 'wait')
+                    return self.answer(200, WAIT_TYPE, WAIT_PROGRAM if page == 'wait' else DIAL_PROGRAM)
                 with hub.lock:
                     players = len(hub.nicks)
                     hub.last_game[client] = game  # shortcut: one entry per address, never pruned
@@ -1425,7 +1476,7 @@ def main():
     p.add_argument('--http-port', type=int, default=80)
     p.add_argument('--irc-port', type=int, default=6667)
     p.add_argument('--relay-port', type=int, default=20000, help='UDP port of the game relay')
-    p.add_argument('--rooms', default='#daytona,#segarally,#bomberman', help='rooms always listed, comma separated')
+    p.add_argument('--rooms', default='#daytona,#rally,#bomberman,#duke,#virtualon', help='rooms always listed, comma separated')
     p.add_argument('--max-clients', type=int, default=200)
     p.add_argument('--max-per-ip', type=int, default=4)
     p.add_argument('--control-port', type=int, default=8090, help='TCP port of the control page, 0 for none')

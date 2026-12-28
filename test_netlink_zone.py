@@ -241,7 +241,15 @@ class Zone(unittest.TestCase):
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/wait') as r:
             self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.WAIT_PROGRAM))
         self.assertEqual(self.get('/netlink/lobby/segarally/wait')[0], 404)
-        self.assertTrue(len(nz.WAIT_PROGRAM) % 4 == 0 and b'\\NDT0\r\0' in nz.WAIT_PROGRAM)
+        for page in ('index.html', 'create'):  # Duke has the same links
+            self.assertIn('<A HREF="wait">', self.get(f'/netlink/lobby/duke/{page}')[1])
+            self.assertNotIn('<A HREF="wait">', self.get(f'/netlink/lobby/rally/{page}')[1])
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/duke/wait') as r:
+            self.assertEqual(r.read(), nz.WAIT_PROGRAM)
+        self.assertTrue(self.hub.waits(self.hub.dial('127.0.0.1', '0')))
+        self.hub.games.clear(), self.hub.tokens.clear(), self.hub.chatted.clear(), self.hub.waiting.clear()
+        self.hub.wait('127.0.0.1', 'daytona')
+        self.assertTrue(len(nz.WAIT_PROGRAM) % 4 == 0 and b'\\N3DT0\r\0' in nz.WAIT_PROGRAM)
         code, answer = self.get('/netlink/dial?number=0')
         self.assertRegex(answer, r'^relay \d+ [0-9a-f]{16} ring$')
         # A second one who waits gets its own game, and a caller from the chat finds one that waits.
@@ -266,9 +274,89 @@ class Zone(unittest.TestCase):
             self.assertEqual(a.recv(64), b'from the caller')
             self.assertIsNone(self.hub.two_callers(b.getsockname()))
         # The caller first: the one who waits joins it.
+        self.hub.leave_rival('4.4.4.4')  # not a rematch
         caller = self.hub.dial('4.4.4.4', '9839')
         self.assertFalse(self.hub.waits(caller))
         self.assertEqual(self.hub.tokens[self.hub.dial('3.3.3.3', '0')]['id'], self.hub.tokens[caller]['id'])
+
+    def test_dial_on_a_saturn(self):
+        # DIAL_PROGRAM is WAIT_PROGRAM but for the launch code and the call to 0
+        self.assertEqual(len(nz.DIAL_PROGRAM), len(nz.WAIT_PROGRAM))
+        self.assertEqual(sum(a != b for a, b in zip(nz.DIAL_PROGRAM, nz.WAIT_PROGRAM)), 5)
+        self.assertTrue(b'\\N3\r\0' in nz.DIAL_PROGRAM and b'\x07Ric' in nz.DIAL_PROGRAM)
+        self.hub.wait('3.3.3.3', 'daytona')
+        waiter = self.hub.dial('3.3.3.3', '0')
+        self.hub.wait('127.0.0.1', 'daytona')  # it waited before: the Dial link ends that
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/dial') as r:
+            self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.DIAL_PROGRAM))
+        self.assertEqual(self.get('/netlink/lobby/segarally/dial')[0], 404)
+        self.assertIsNone(self.hub.dial('127.0.0.1', '0'))
+        code, answer = self.get('/netlink/dial?number=7')  # without having been in the chat
+        self.assertRegex(answer, r'^relay \d+ [0-9a-f]{16}$')
+        self.assertEqual(self.hub.tokens[answer.split()[2]]['id'], self.hub.tokens[waiter]['id'])
+
+    def test_rematch(self):
+        """Two pairs race; after it, each game's own menu finds the same opponent, whoever comes first."""
+        hub, now = self.hub, time.time()
+        a, b, c, d = ('10.0.1.%d' % n for n in range(1, 5))
+        game = lambda token: hub.tokens[token]['id']
+        def race(waiter, caller):
+            t1, t2 = hub.dial(waiter, '0'), hub.dial(caller, '7')
+            self.assertEqual(game(t1), game(t2))
+            hub.hello(t1, (waiter, 1)), self.assertTrue(hub.hello(t2, (caller, 1)))
+        for w, x in ((a, b), (c, d)):
+            hub.wait(w, 'daytona'), hub.wait(x, 'daytona', waits=False)
+            race(w, x)
+        for p in (a, b, c, d):  # a race longer than GAME_OPEN
+            hub.chatted[p] = (*hub.chatted[p][:2], now - nz.GAME_OPEN - 60)
+        ta, tc = hub.dial(a, '0'), hub.dial(c, '0')
+        td = hub.dial(d, '7194')
+        self.assertEqual((game(td), game(ta) != game(tc)), (game(tc), True))
+        hub.wait('10.0.1.9', 'daytona', waits=False)
+        t9 = hub.dial('10.0.1.9', '7')
+        self.assertNotIn(game(t9), (game(ta), game(tc)))  # a stranger takes neither
+        hub.close_game(game(ta))
+        tb = hub.dial(b, '7')  # the caller first: not to 9, who is on the line too
+        self.assertEqual(game(hub.dial(a, '0')), game(tb))
+        self.assertEqual(hub.to_ring(tb), [a])
+        hub.close_game(game(tb))
+        hub.leave_rival(b)  # b goes back to the web pages: a is free as well
+        ta = hub.dial(a, '0')
+        self.assertFalse({a, b} & set(hub.rivals))
+        self.assertEqual(game(ta), game(t9))  # and meets the stranger, who is still on the line
+
+    def test_wait_in_the_other_games(self):
+        """Their discs, patched to call 0 to wait, need no Wait link: the lobby page or the chat tells the game."""
+        hub, me, port = self.hub, '127.0.0.1', 0
+        for game in ('rally', 'bomberman', 'duke', 'virtualon'):
+            gid = self.get(f'/netlink/lobby/{game}/create')[1].split('Game ID: ')[1][:4]
+            hub.expect('10.0.2.2', gid)  # who joined it on the lobby page
+            for again in (False, True):  # then a rematch from the games' own menus
+                code, body = self.get(f'/netlink/dial?number=0&ip={me}')
+                self.assertTrue(code == 200 and body.split()[3:] == ['ring'], body)
+                w, c = body.split()[2], hub.dial('10.0.2.2', '1')
+                self.assertEqual((hub.tokens[w]['id'], hub.waits(c)), (hub.tokens[c]['id'], False))
+                self.assertEqual(hub.tokens[w]['id'] == gid, not again)
+                port += 1
+                self.assertIsNone(hub.hello(w, (me, port)))
+                self.assertEqual(hub.hello(c, ('10.0.2.2', port)), (me, port))
+            hub.leave_rival(me)
+        hub.chatted = {'10.0.2.3': ('#duke', 'eve', time.time()), '10.0.2.4': ('#daytona', 'fay', time.time())}
+        self.assertTrue(hub.waits(hub.dial('10.0.2.3', '0')))
+        self.assertIsNone(hub.dial('10.0.2.4', '0'))  # Daytona: only after its Wait link
+
+    def test_choose_an_opponent(self):
+        """The Dial link of a game's page calls that game, not the first one waiting."""
+        for n in '56':
+            self.hub.wait('10.0.1.' + n, 'daytona')
+            token = self.hub.dial('10.0.1.' + n, '0')
+        gid = self.hub.tokens[token]['id']
+        self.assertEqual(len(self.hub.open_games('daytona')), 2)
+        page = self.get(f'/netlink/lobby/daytona/join?id={gid}')[1]
+        self.assertLess(page.index('HREF="dial"'), page.index('xs028000'))
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/dial') as r:
+            self.assertEqual(r.read(), nz.DIAL_PROGRAM)
+        self.assertEqual(self.hub.tokens[self.hub.dial('127.0.0.1', '7')]['id'], gid)
 
     def callers(self):
         """Two Daytona callers matched by the zone: their addresses and TwoCallers."""
@@ -655,7 +743,7 @@ class Zone(unittest.TestCase):
         gid = self.hub.create_game('1.1.1.1', 'daytona')
         token = self.hub.dial('1.1.1.1', gid)
         self.assertEqual(self.control(f'/close?id={gid}', 'POST', **go)[0], 200)
-        self.assertIsNone(self.hub.dial('2.2.2.2', gid))
+        self.assertIsNone(self.hub.dial('3.3.3.3', gid))
         self.assertIsNone(self.hub.hello(token, ('1.1.1.1', 1000)))
 
         self.assertEqual(self.control('/kick?id=' + s['chat'][0]['peer'], 'POST', **go)[0], 200)
