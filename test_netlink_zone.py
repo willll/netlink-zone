@@ -134,7 +134,7 @@ class Zone(unittest.TestCase):
         t1 = self.hub.dial('10.0.0.7', gid)
         t2 = self.hub.dial('10.0.0.7', gid)
         self.assertNotEqual(t1, t2)
-        self.assertEqual(self.hub.open_games('daytona'), [(gid, 'a player')])
+        self.assertEqual(self.hub.open_games('daytona'), [(gid, 'a player', 'calls', 0)])
         self.assertIsNone(self.hub.hello(t1, ('10.0.0.7', 1)))
 
     def test_dial_from_the_chat(self):
@@ -242,7 +242,7 @@ class Zone(unittest.TestCase):
             self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.WAIT_PROGRAM))
         for page in ('index.html', 'create'):  # every game has the same links
             for game in ('duke', 'bomber', 'rally', 'any-other-name'):
-                self.assertIn('<A HREF="wait">', self.get(f'/netlink/lobby/{game}/{page}')[1])
+                self.assertRegex(self.get(f'/netlink/lobby/{game}/{page}')[1], r'<A HREF="wait(\?id=\d{4})?">')
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/duke/wait') as r:
             self.assertEqual(r.read(), nz.WAIT_PROGRAM)
         self.assertTrue(self.hub.waits(self.hub.dial('127.0.0.1', '0')))
@@ -389,10 +389,63 @@ class Zone(unittest.TestCase):
         gid = self.hub.tokens[token]['id']
         self.assertEqual(len(self.hub.open_games('daytona')), 2)
         page = self.get(f'/netlink/lobby/daytona/join?id={gid}')[1]
-        self.assertLess(page.index('HREF="dial"'), page.index('xs028000'))
-        with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/dial') as r:
+        self.assertLess(page.index(f'HREF="dial?id={gid}"'), page.index('xs028000'))
+        self.assertNotIn('HREF="wait', page)  # that player waits already
+        web = f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/'
+        with urllib.request.urlopen(f'{web}dial?id={gid}') as r:
             self.assertEqual(r.read(), nz.DIAL_PROGRAM)
         self.assertEqual(self.hub.tokens[self.hub.dial('127.0.0.1', '7')]['id'], gid)
+        self.get('/netlink/lobby/daytona/join?id=' + next(g for g in self.hub.games if g != gid))
+        urllib.request.urlopen(web + 'dial').close()  # the lobby's own link forgets the page opened before
+        self.assertNotIn('127.0.0.1', self.hub.pending)
+
+    def test_two_want_the_same_opponent(self):
+        hub, join = self.hub, lambda g: self.get(f'/netlink/lobby/duke/join?id={g}')[1]
+        hub.wait('10.0.1.5', 'duke')
+        gid = hub.tokens[hub.dial('10.0.1.5', '0')]['id']
+        self.assertIn('who waits for your call', join(gid))
+        self.assertTrue(hub.take('10.0.1.6', 'duke', gid))  # another caller picks Dial first
+        self.assertNotIn(gid, self.get('/netlink/lobby/duke/index.html')[1])
+        other = hub.create_game('10.0.1.8', 'duke')
+        self.assertTrue(hub.take('10.0.1.6', 'duke', other))
+        self.assertIn(gid, self.get('/netlink/lobby/duke/index.html')[1])  # it holds one game at a time
+        self.assertTrue(hub.take('10.0.1.6', 'duke', gid))
+        self.assertIn('another player took it', join(gid))
+        code, page = self.get(f'/netlink/lobby/duke/dial?id={gid}')  # from the page opened before: no program
+        self.assertIn('just took that game', page)
+        self.assertIsNone(hub.dial('127.0.0.1', gid))
+        self.assertTrue(hub.take('10.0.1.5', 'duke', gid))  # who opened it is never locked out
+        self.assertEqual(hub.tokens[hub.dial('10.0.1.6', '7')]['id'], gid)
+        self.assertFalse(hub.take('127.0.0.1', 'duke', gid))
+        hub.games[gid]['calls'].pop('10.0.1.6')
+        hub.games[gid]['held'] = ('10.0.1.6', time.time() - nz.HOLD - 1)  # it never dialed
+        self.assertIn(f'dial?id={gid}', join(gid))
+        self.assertFalse(hub.take('127.0.0.1', 'daytona', gid))
+        self.assertFalse(hub.take('127.0.0.1', 'duke', 'x'))
+
+    def test_names(self):
+        hub, lobby = self.hub, lambda q='index.html': self.get('/netlink/lobby/duke/' + q)[1]
+        hub.create_game('10.0.1.9', 'duke')
+        hub.wait('10.0.1.7', 'duke')
+        t = hub.dial('10.0.1.7', '0')
+        self.assertEqual(hub.visit('10.0.1.7', 'Bob'), '')  # a name given late reaches the open game
+        page = lobby()
+        self.assertIn('>Play Bob</A>: <B>waits now</B>', page)
+        self.assertLess(page.index('Play Bob'), page.index('>Play a player</A>: not on the line yet'))
+        hub.tokens[t]['since'] -= 185
+        self.assertIn('<B>waits now for 3 min</B>', lobby())
+        hub.tokens[t].update(addr=('10.0.1.7', 1), at=time.time() - nz.HELLO_LOST - 1)  # hung up
+        self.assertIn('>Play Bob</A>: not on the line yet', lobby())
+        self.assertIn('Another player has that name', lobby('name?n=bOB'))
+        for bad in ('a%20b', '%3Cb%3E', 'x' * 17, '%C3%A9'):
+            self.assertIn('Use 1 to 16 letters', lobby('name?n=' + bad))
+        self.assertNotIn('127.0.0.1', hub.names)
+        self.assertIn('VALUE="will_2"', lobby('name?n=will_2'))
+        self.assertIn('VALUE="will_2"', lobby('name?n='))
+        gid = hub.create_game('127.0.0.1', 'duke')
+        self.assertEqual(hub.games[gid]['nick'], 'will_2')
+        hub.names['10.0.1.7'] = ('Bob', time.time() - nz.NAME_KEPT - 1)
+        self.assertIn('VALUE="Bob"', lobby('name?n=Bob'))  # free again
 
     def callers(self):
         """Two Daytona callers matched by the zone: their addresses and TwoCallers."""
@@ -554,7 +607,7 @@ class Zone(unittest.TestCase):
 
     def test_open_games_are_limited(self):
         ids = [self.hub.create_game('10.0.0.7', 'daytona') for _ in range(nz.GAMES_PER_IP + 1)]
-        self.assertEqual([i for i, _ in self.hub.open_games('daytona')], ids[1:])  # the oldest made room
+        self.assertEqual([i for i, *_ in self.hub.open_games('daytona')], ids[1:])  # the oldest made room
         for i in ids[1:]:
             self.hub.dial('10.0.0.7', i)
         self.assertIsNone(self.hub.create_game('10.0.0.7', 'daytona'))  # never one that was dialed

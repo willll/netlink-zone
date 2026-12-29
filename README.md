@@ -53,8 +53,14 @@ of Daytona USA CCE NetLink Edition and a bridge with firmware that knows this ca
    Dial in the chat works too, but without the error correction below. Either may come first: a caller waits up to 2
    minutes, a player who waits up to 10.
 
-This Dial calls the first player who waits. To choose one, open their game in the lobby's list, then pick **Dial, on a
-real Saturn** on its page.
+This Dial calls the first player who waits. To choose one, pick their name in the lobby's list, then **Dial, on a real
+Saturn** on their game's page.
+
+The lobby lists each open game with its player's name, and whether they wait on the line now and for how long. Players
+type their name once at the top of the lobby (1 to 16 letters, digits, `-` or `_`; two players can't have the same one).
+The zone knows a player by their internet address: it keeps the name for a day after their last page, until it restarts,
+and two Saturns behind one public address share it. Whoever picks a game's Dial or Wait link has it for 2 minutes; the
+others are told that it is taken.
 
 After a race, keep the same roles and use **Wait** and **Dial** in the game's own menu: for an hour from the race's
 start, the zone connects the same two players again. Loading a lobby page ends that, for both.

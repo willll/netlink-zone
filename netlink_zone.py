@@ -45,6 +45,7 @@ GAME = re.compile(r'[a-z0-9_-]{1,16}')  # lobby path: /netlink/lobby/<game>/
 NICK = re.compile(r'[A-Za-z\[\]\\`_^{|}][A-Za-z0-9\[\]\\`_^{|}-]{0,15}')
 ROOM = re.compile(r'[#&][^\x00\x07\r\n ,:]{1,31}')
 CODE = re.compile(r'#(\d)(\d\d)#', re.A)  # what discs patched by the DreamPi community dial: role, game
+NAME = re.compile(r'[A-Za-z0-9_-]{1,16}')  # what a player may be called in the lobby
 MAX_LINE = 512  # RFC 1459, CR LF included
 GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
 CALL_WAIT = 120  # seconds a dialed call waits on the relay for its opponent
@@ -53,6 +54,8 @@ WAIT_TCP, WAIT_UDP, CALL_UDP = 65432, 20001, 20002  # NetLink Revival ports: of 
 HELLO_LOST = 4  # seconds without a HELLO that mean a waiting call was hung up
 RELAY_IDLE = 60  # seconds without a datagram that end a relayed call
 TWO_CALLERS_GAME = 'daytona'  # shortcut: the only game whose exchange TwoCallers knows; others need a recording
+HOLD = 120  # seconds a game is kept for who picked its Dial or Wait link: the program loads, a digit is typed
+NAME_KEPT, MAX_NAMES = 86400, 5000  # seconds an address keeps its name after its last page, and names in all
 WAIT_AGAIN = 3600  # seconds after its Wait link in which a Saturn's call to 0 means it waits
 # What the Wait link sends a real Saturn, built from saturn_wait.c (made for Daytona's disc and its
 # browser; Duke's, Bomberman's and Rally's run it unchanged, so every lobby offers it)
@@ -113,7 +116,9 @@ class Hub:
         self.first_room = rooms[0] if rooms else '#lobby'
         self.last_game = {}  # client IP -> game of the lobby page it last loaded
         self.rooms = {r.lower(): {'name': r, 'members': set(), 'topic': 'NetLink Zone'} for r in rooms}
-        self.games = {}  # game ID (4 digits) -> {'game', 'nick', 'by': opener, 'at', 'calls': {player: [tokens]}}
+        self.games = {}  # game ID (4 digits) -> {'game', 'nick', 'by': opener, 'at', 'calls': {player: [tokens]},
+        # 'held': (player who picked its link, time)}
+        self.names = {}  # client IP -> (the name it gave in the lobby, time of its last page)
         self.tokens = {}  # relay token -> {'id': game ID, 'player', 'at': last heard, 'addr': its UDP address once
         # it said HELLO, 'since': when it first did}
         self.pairs = {}  # UDP address -> [the other side's address, time of the last datagram, call]: both sides share
@@ -126,7 +131,55 @@ class Hub:
     # -- games: a player is who dials, as the zone sees it (its bridge, or an emulator's PPP address)
 
     def nick_of(self, ip):  # lock held
-        return next((c.nick for c in self.nicks.values() if c.ip == ip), 'a player')
+        if ip in self.names:
+            return self.names[ip][0]
+        nick = self.chatted.get(ip, ('', 'a player'))[1]
+        return nick if nick != 'a player' else next((c.nick for c in self.nicks.values() if c.ip == ip), nick)
+
+    def visit(self, ip, name=None):
+        """ip loads a page, with the name it gives or its browser remembers: what is wrong with the name, or ''."""
+        now = time.time()
+        with self.lock:
+            for i, (_, t) in list(self.names.items()):
+                if now - t > NAME_KEPT:
+                    del self.names[i]
+            if name:
+                if not NAME.fullmatch(name):
+                    return 'Use 1 to 16 letters and digits, no spaces.'
+                if any(n.lower() == name.lower() and i != ip for i, (n, _) in self.names.items()):
+                    return 'Another player has that name.'
+                if ip not in self.names and len(self.names) >= MAX_NAMES:
+                    return 'Too many players, try again later.'
+                self.names[ip] = (name, now)
+                for g in self.games.values():
+                    if g['by'] == ip:
+                        g['nick'] = name
+            elif ip in self.names:
+                self.names[ip] = (self.names[ip][0], now)
+        return ''
+
+    @staticmethod
+    def _free(g, player, now):
+        """Whether player may join g: nobody else took it, or picked its link just now."""
+        held, since = g.get('held', (player, 0))
+        return player in g['calls'] or len(g['calls']) < 2 and (
+            player in (g['by'], held) or now - since > HOLD)
+
+    def take(self, player, game, gid):
+        """player picks the Dial or Wait link of game gid's page: False if somebody else was faster."""
+        now = time.time()
+        with self.lock:
+            self._prune(now)
+            g = self.games.get(gid)
+            if not g or g['game'] != game or not self._free(g, player, now):
+                return False
+            for other in self.games.values():  # one at a time: nobody keeps all the games from the others
+                if other.get('held', ('',))[0] == player:
+                    del other['held']
+            if player != g['by']:
+                g['held'] = (player, now)
+            self.pending[player] = (gid, now)
+            return True
 
     def _prune(self, now):  # lock held
         for gid, g in list(self.games.items()):
@@ -199,16 +252,18 @@ class Hub:
             if c.room in c.rooms:
                 self.chatted[c.ip] = (c.room, c.nick, time.time())
 
-    def wait(self, ip, game, waits=True):
+    def wait(self, ip, game, waits=True, gid=None):
         """A Saturn at ip gets WAIT_PROGRAM from game's lobby: its game then calls 0 to wait for an opponent. Or
-        DIAL_PROGRAM (not waits): it then dials any short number, as from the chat."""
+        DIAL_PROGRAM (not waits): it then dials any short number, as from the chat. gid: the game it took, if any."""
         now = time.time()
         with self.lock:
             self._prune(now)
             self.waiting.pop(ip, None)
+            if not gid:
+                self.pending.pop(ip, None)  # the lobby's own link: whatever game's page ip opened before
             if waits:
                 self.waiting[ip] = now
-            nick = self.nick_of(ip) if ip not in self.chatted else self.chatted[ip][1]
+            nick = self.nick_of(ip)
             self.chatted[ip] = ('#' + game, nick, now)  # as if it had chatted: a caller from the room finds it
 
     def _chat_game(self, player, now, waits=False):  # lock held
@@ -217,14 +272,14 @@ class Hub:
         One who waits only joins a caller: two who wait would both be player 2. After a race, only the same two meet.
         shortcut: else pairs whoever dials first; to choose, open a game's page in the lobby."""
         rival = self.rivals.get(player, (None,))[0]
-        room, nick, _ = self.chatted.get(player, ('', '', 0))
+        room, nick = self.chatted.get(player, ('',))[0], self.nick_of(player)
         game = room[1:]
         if room[:1] != '#' or not GAME.fullmatch(game):
             return None, ()
         ringing = {c['id'] for c in self.tokens.values() if c['player'] != player and not (waits and c.get('waits')) and
                    now - c['at'] <= (HELLO_LOST if c['addr'] else ANSWER_TIME)}
         here = [(gid, g) for gid, g in self.games.items()
-                if g['game'] == game and self.chatted.get(g['by'], ('',))[0] == room and
+                if g['game'] == game and self.chatted.get(g['by'], ('',))[0] == room and self._free(g, player, now) and
                 (g['by'] in (player, rival) or not rival and g['by'] not in self.rivals)]
         for gid, g in here:
             if gid in ringing and (len(g['calls']) < 2 or player in g['calls']):
@@ -238,7 +293,7 @@ class Hub:
         return gid, members
 
     def _code_game(self, player, game, now, waits):  # lock held
-        """The same for a disc patched to dial a code: with whoever dialed the same code in the other role, no lobby needed."""
+        """The same for a disc patched to dial a code: with whoever dialed it in the other role, no lobby needed."""
         ringing = {c['id'] for c in self.tokens.values() if bool(c.get('waits')) != waits and
                    now - c['at'] <= (HELLO_LOST if c['addr'] else ANSWER_TIME)}
         here = [(gid, g) for gid, g in self.games.items() if g['game'] == game]
@@ -250,11 +305,20 @@ class Hub:
                 return gid, ()
         return self._new_game(player, game, self.nick_of(player))
 
-    def open_games(self, game):
-        """Games still waiting for a player: [(id, nick)]."""
+    def open_games(self, game, player=None):
+        """Games player may join: [(id, nick, 'waits', 'calls' or '' for nobody on the line, minutes there)], who waits
+        first."""
+        now, out = time.time(), []
         with self.lock:
-            self._prune(time.time())
-            return [(gid, g['nick']) for gid, g in self.games.items() if g['game'] == game and len(g['calls']) < 2]
+            self._prune(now)
+            for gid, g in self.games.items():
+                if g['game'] != game or len(g['calls']) >= 2 or not self._free(g, player, now):
+                    continue
+                live = [c for c in self.tokens.values() if c['id'] == gid and
+                        now - c['at'] <= (HELLO_LOST if c['addr'] else ANSWER_TIME)]
+                state = 'waits' if any(c.get('waits') for c in live) else 'calls' if live else ''
+                out.append((gid, g['nick'], state, int(now - min((c['since'] for c in live), default=now)) // 60))
+        return sorted(out, key=lambda o: ('waits', 'calls', '').index(o[2]))
 
     def dial(self, player, number):
         """A call to number: its relay token if number is an open game ID, or anything but a phone number (7 digits
@@ -286,7 +350,7 @@ class Hub:
             elif number not in self.games and not phone and number.isdigit() and (waits or number not in ('0', '00')):
                 number, members = self._chat_game(player, now, waits)  # not a direct call's code: that one is meant
             g = self.games.get(number)
-            if not g or (len(g['calls']) >= 2 and player not in g['calls']):
+            if not g or not self._free(g, player, now):
                 return None
             calls = g['calls'].setdefault(player, [])
             if len(calls) >= 4:
@@ -331,8 +395,7 @@ class Hub:
             if p != q and call['game'] != '?' and not call['game'].startswith('code-'):  # a code needs no memory
                 for one, two in ((p, q), (q, p)):
                     self.rivals[one] = (two, now)
-                    nick = self.chatted[one][1] if one in self.chatted else self.nick_of(one)
-                    self.chatted[one] = ('#' + call['game'], nick, now)
+                    self.chatted[one] = ('#' + call['game'], self.nick_of(one), now)
             self.pairs[addr] = [other['addr'], now, call]
             self.pairs[other['addr']] = [addr, now, call]
             for t in [t for t, o in self.tokens.items() if o['id'] == c['id']]:
@@ -796,27 +859,36 @@ DIAL_LINK = '''<P><A HREF="dial"><FONT SIZE=5>Dial, on a real Saturn</FONT></A><
 game's own menu works too: it calls the same opponent.</P>'''
 
 
-def lobby_page(game, ip, irc_port, players, games=(), note=''):
+def lobby_page(game, ip, irc_port, players, games=(), note='', name=''):
     url = chat_links(ip, irc_port, game)[0][0]
-    waiting = ''.join(f'<LI><A HREF="join?id={i}">Race {html.escape(nick)}</A> (game {i})\n' for i, nick in games)
-    waiting = f'<UL>\n{waiting}</UL>' if waiting else '<P>Nobody has opened a game yet.</P>'
-    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''{note}
-<P>Community NetLink lobby. Open a game and give its ID to your opponent, or join one.</P>
-<P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
-{waiting}
-{WAIT_LINK}{DIAL_LINK}
-<P>This Dial calls the first player who waits. To choose one, open their game above.</P>
+    lines = ''
+    for i, nick, state, minutes in games:
+        since = f' for {minutes} min' if minutes else ''
+        how = f'<B>{state} now{since}</B>' if state else 'not on the line yet'
+        lines += f'<LI><A HREF="join?id={i}">Play {html.escape(nick)}</A>: {how} (game {i})\n'
+    lines = f'<UL>\n{lines}</UL>' if lines else '<P>Nobody has opened a game yet.</P>'
+    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''{note and f'<P><B>{note}</B></P>'}
+<FORM ACTION="name" METHOD="GET">Your name, for the other players:
+<INPUT TYPE="text" NAME="n" SIZE="16" MAXLENGTH="16" VALUE="{html.escape(name)}">
+<INPUT TYPE="submit" VALUE="Save"></FORM>
+<P>To play, join a game, or open one for your opponent to join.</P>
+{lines}
 <P><A HREF="index.html">Refresh</A></P>
+<P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
+{WAIT_LINK}{DIAL_LINK}
+<P>This Dial calls the first player who waits. To choose one, pick their name above.</P>
 <P><A HREF="{html.escape(url)}"><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
 <P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
 
 
-def game_page(game, gid, text):
-    """How to start game gid: its caller dials, and the zone rings the player who waits."""
+def game_page(game, gid, text, state=''):
+    """How to start game gid: its caller dials, and the zone rings who waits. state: what the opponent does."""
+    links = {'waits': DIAL_LINK, 'calls': WAIT_LINK, '': DIAL_LINK + WAIT_LINK}[state]
+    links = links.replace('HREF="dial"', f'HREF="dial?id={gid}"').replace('HREF="wait"', f'HREF="wait?id={gid}"')
     return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P>One player dials, the other waits: if both Dial, each races alone.</P>
-{DIAL_LINK}{WAIT_LINK}
+{links}
 <P>On an emulator:</P>
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Dial</FONT></A></P>
 <P>On the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit but 0 first (the game
@@ -862,15 +934,20 @@ def web_handler(ip, irc_port, hub, relay_port):
                 body = games_page(sorted(r['name'] for r in hub.rooms.values() if r['name'].startswith('#')))
                 return self.answer(200, 'text/html', body.encode())
             if parts[1:3] == ['netlink', 'lobby'] and len(parts) in (4, 5) and GAME.fullmatch(parts[3]) and \
-                    page in (None, '', 'index.html', 'test.html', 'create', 'join', 'wait', 'dial'):
-                game = parts[3]
+                    page in (None, '', 'index.html', 'test.html', 'create', 'join', 'wait', 'dial', 'name'):
+                game, gid = parts[3], query.get('id', [''])[0]
                 hub.leave_rival(client)
+                note = hub.visit(client, query.get('n', [''])[0] if page == 'name' else None)
                 if page in ('wait', 'dial'):
-                    hub.wait(client, game, page == 'wait')
-                    return self.answer(200, WAIT_TYPE, WAIT_PROGRAM if page == 'wait' else DIAL_PROGRAM)
+                    if not gid or hub.take(client, game, gid):
+                        hub.wait(client, game, page == 'wait', gid)
+                        return self.answer(200, WAIT_TYPE, WAIT_PROGRAM if page == 'wait' else DIAL_PROGRAM)
+                    note = 'Another player just took that game. Pick another one.'
                 with hub.lock:
                     players = len(hub.nicks)
                     hub.last_game[client] = game  # shortcut: one entry per address, never pruned
+                    name = hub.names.get(client, ('',))[0]
+                body = None
                 if page == 'test.html':
                     body = test_page(game, ip, irc_port)
                 elif page == 'create':
@@ -878,18 +955,17 @@ def web_handler(ip, irc_port, hub, relay_port):
                     if gid:
                         hub.expect(client, gid)
                         log(f'GAME {client} opened {game} game {gid}')
-                    body = (game_page(game, gid, 'Your game is open: give its ID to your opponent.') if gid else
-                            lobby_page(game, ip, irc_port, players, hub.open_games(game),
-                                       '<P>Too many open games: join one, or try again later.</P>'))
+                        body = game_page(game, gid, 'Your game is open: give its ID to your opponent.')
+                    note = 'Too many open games: join one, or try again later.'
                 elif page == 'join':
-                    gid = query.get('id', [''])[0]
-                    nick = dict(hub.open_games(game)).get(gid)
-                    if nick:
+                    one = next((o for o in hub.open_games(game, client) if o[0] == gid), None)
+                    if one:
                         hub.expect(client, gid)
-                    body = (game_page(game, gid, f'You race {html.escape(nick)}.') if nick else
-                            lobby_page(game, ip, irc_port, players, hub.open_games(game), '<P>That game is gone.</P>'))
-                else:
-                    body = lobby_page(game, ip, irc_port, players, hub.open_games(game))
+                        how = {'waits': ', who waits for your call', 'calls': ', who calls: you wait', '': ''}[one[2]]
+                        body = game_page(game, gid, f'You play {html.escape(one[1])}{how}.', one[2])
+                    note = 'That game is gone, or another player took it.'
+                if not body:
+                    body = lobby_page(game, ip, irc_port, players, hub.open_games(game, client), note, name)
                 body = body.encode()
                 self.send_response(200)
             else:
