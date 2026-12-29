@@ -105,6 +105,12 @@ The zone joins a call to `#0xx#` with one to `#nxx#` for the same game `xx`, who
 most. Players of the DreamPi matching service are not on the zone, nor the other way round. US discs patched the same way
 work too. Checked only by the automated tests: no such disc has been tried.
 
+Not built yet: original discs, without a patch. US discs already work that way, as the lobby page sends the console a
+program, but a SegaNet game has no browser to open a page. The bridge does answer its first call, so the zone could act as
+Sega's matching server and tell one console to wait and the other to call, or send a patch during that call if the game
+accepts one. How these games talk to that server is not known here. To start, it takes a disc image of one game to study,
+and a recording of what the original disc dials and sends first.
+
 ### Two callers (Daytona): experimental
 
 If both players dial, each game expects the other to answer, so the zone plays the waiting side for both until the race
