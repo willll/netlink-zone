@@ -1,0 +1,142 @@
+"""The HTML of the lobbies. Everything a player typed goes through html.escape()."""
+import html
+
+
+def chat_links(ip, irc_port, game):
+    """Ways a lobby page might have started the chat; the browser accepts one of them (to be found with the
+    test page). `pwchat://<room>` is what the browser itself links to on its room list page."""
+    room = '#' + game
+    return [
+        (f'pwchat://{ip}:{irc_port}', 'server:port'),
+        (f'pwchat://{ip}:{irc_port}/{room}', 'server:port/#room'),
+        (f'pwchat://{ip}:{irc_port}/%23{game}', 'server:port/%23room'),
+        (f'pwchat://{ip}:{irc_port}/{game}', 'server:port/room'),
+        (f'pwchat://{ip}', 'server, default port'),
+        (f'pwchat://{room}', '#room (server from the browser settings)'),
+        (f'pwchat://{game}', 'room'),
+    ]
+
+
+## The frame of every page for the games' own browser, which knows HTML 3.
+PAGE = '''<HTML><HEAD><TITLE>{title}</TITLE></HEAD>
+<BODY BGCOLOR="#000040" TEXT="#FFFFFF" LINK="#FFFF00" VLINK="#FFCC00">
+<CENTER><FONT SIZE=6>{title}</FONT></CENTER>
+{body}
+<P><A HREF="file://netlink.htm">Back to the game's NetLink menu</A></P>
+</BODY></HTML>
+'''
+
+
+## For a player who waits.
+WAIT_LINK = '''<P><A HREF="wait"><FONT SIZE=5>Wait, on a real Saturn</FONT></A></P>
+<P>The game starts and waits up to 10 minutes for its opponent, who dials. After a race, the Wait of the game's own menu
+works too, but not its Dial: to dial, come back to these pages. The chat's own Wait is for emulators.</P>'''
+## For a player who dials.
+DIAL_LINK = '''<P><A HREF="dial"><FONT SIZE=5>Dial, on a real Saturn</FONT></A></P>
+<P>Fewer freezes in the race than with the chat's Dial. Type any digit but 0, then press Dial. After a race, the Dial of the
+game's own menu works too: it calls the same opponent.</P>'''
+
+
+def lobby_page(game, ip, irc_port, players, games=(), note='', name=''):
+    """A game's lobby.
+    @param game its name in the path
+    @param ip the server's address for the chat links
+    @param irc_port the chat's port
+    @param players how many are in the chat
+    @param games GameLobby.open_games()
+    @param note what just went wrong, or ''
+    @param name the visitor's name, or ''
+    """
+    url = chat_links(ip, irc_port, game)[0][0]
+    lines = ''
+    for i, nick, state, minutes in games:
+        since = f' for {minutes} min' if minutes else ''
+        how = f'<B>{state} now{since}</B>' if state else 'not on the line yet'
+        lines += f'<LI><A HREF="join?id={i}">Play {html.escape(nick)}</A>: {how} (game {i})\n'
+    lines = f'<UL>\n{lines}</UL>' if lines else '<P>Nobody has opened a game yet.</P>'
+    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''{note and f'<P><B>{note}</B></P>'}
+<FORM ACTION="name" METHOD="GET">Your name, for the other players:
+<INPUT TYPE="text" NAME="n" SIZE="16" MAXLENGTH="16" VALUE="{html.escape(name)}">
+<INPUT TYPE="submit" VALUE="Save"></FORM>
+<P>To play, join a game, or open one for your opponent to join.</P>
+{lines}
+<P><A HREF="index.html">Refresh</A></P>
+<P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
+{WAIT_LINK}{DIAL_LINK}
+<P>This Dial calls the first player who waits. To choose one, pick their name above.</P>
+<P><A HREF="{html.escape(url)}"><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
+<P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
+
+
+def game_page(game, gid, text, state=''):
+    """How to start game gid: its caller dials, and the zone rings who waits.
+    @param game its name in the path
+    @param gid its ID
+    @param text what to tell the player first
+    @param state what the opponent does: 'waits', 'calls' or ''
+    """
+    links = {'waits': DIAL_LINK, 'calls': WAIT_LINK, '': DIAL_LINK + WAIT_LINK}[state]
+    links = links.replace('HREF="dial"', f'HREF="dial?id={gid}"').replace('HREF="wait"', f'HREF="wait?id={gid}"')
+    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
+<P><FONT SIZE=6>Game ID: {gid}</FONT></P>
+<P>One player dials, the other waits: if both Dial, each races alone.</P>
+{links}
+<P>On an emulator:</P>
+<P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Dial</FONT></A></P>
+<P>On the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit but 0 first (the game
+remembers it).</P>''')
+
+
+def games_page(rooms):
+    """For a page request the zone can't tie to a game: the lobbies it has.
+    @param rooms the names of the chat's rooms
+    """
+    links = ''.join(f'<LI><A HREF="/netlink/lobby/{html.escape(r[1:])}/index.html">{html.escape(r[1:])}</A>\n'
+                    for r in rooms if r[0] == '#')
+    return PAGE.format(title='NetLink Zone', body=f'<P>Pick your game:</P>\n<UL>\n{links}</UL>')
+
+
+def players_page(rows, key):
+    """The lobby of the discs that take any name, for a phone or PC: who is there, and, for the owner of key, whom to play.
+    @param rows PlayerLobby.rows()
+    @param key the reader's bridge key, or '': then the page only shows
+    """
+    def button(who, text):
+        return f'<form method=post action="?key={key}&amp;pick={who}"><button>{text}</button></form>'
+
+    lines = ''
+    for o in rows:
+        state = {'waits': f'waiting for {o["game"]}' + (f', {o["minutes"]} min' if o['minutes'] else ''),
+                 'plays': f'playing {o["game"]}', '': 'here, not calling yet'}[o['state']]
+        last = 'you' if o['me'] else 'you picked them' if o['mine'] else button(o['id'], 'Play ' + html.escape(o['name'])) \
+            if key and o['id'] else ''
+        wants = ' <b>picked you</b>' if o['wants'] else ''
+        lines += f'<tr><td>{html.escape(o["name"])}{wants}<td>{state}<td>{last}\n'
+    mine = next((o for o in rows if o['mine']), None)
+    if not key:
+        how = 'To pick an opponent, open this page with the Lobby link on your bridge\'s own page.'
+    elif mine:
+        how = f'You only play <b>{html.escape(mine["name"])}</b>. They should pick you too, or someone may ' \
+            'reach them first. Then both start the same game and choose Challenge. ' + \
+            button('', 'Play anyone')
+    else:
+        how = 'You play anyone: start the game and choose Challenge. To play one person, pick them here first.'
+    return f'''<!DOCTYPE html><html lang=en><head><meta charset=utf-8><meta http-equiv=refresh content=5>
+<meta name=viewport content="width=device-width,initial-scale=1"><title>NetLink Zone players</title><style>
+:root{{color-scheme:light dark}}body{{font-family:system-ui,sans-serif;max-width:40em;margin:1em auto;padding:0 1em}}
+table{{border-collapse:collapse;width:100%}}td{{padding:.6em .4em;border-bottom:1px solid #8886}}form{{display:inline}}
+button{{font:inherit;padding:.4em .8em}}</style></head><body><h1>Players</h1><p>{how}</p>
+<table>{lines}</table>{'' if rows else '<p>Nobody is here right now.</p>'}</body></html>'''
+
+
+def test_page(game, ip, irc_port):
+    """Every candidate format of the chat link, to try on a console."""
+    links = ''.join(f'<LI><A HREF="{html.escape(u)}">{chr(65 + i)}: {html.escape(why)}</A><BR>'
+                    f'<FONT SIZE=2>{html.escape(u)}</FONT>\n' for i, (u, why) in enumerate(chat_links(ip, irc_port, game)))
+    return PAGE.format(title=f'NetLink Zone link test: {html.escape(game)}', body=f'''
+<P>Try each link and come back. The server log shows which one reaches the chat.</P>
+<OL>
+{links}</OL>
+<P>Game launch links, as on the browser's own chat page:</P>
+<UL><LI><A HREF="file://xs028000.exe" mpathlaunch="7">Dial (mpathlaunch 7)</A>
+<LI><A HREF="file://xs028000.exe" mpathlaunch="8">Wait (mpathlaunch 8)</A></UL>''')

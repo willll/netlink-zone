@@ -3,6 +3,17 @@
 A community stand-in for the online lobby of the Sega Saturn NetLink games (Daytona USA CCE NetLink Edition,
 Sega Rally Championship Plus, Saturn Bomberman, Duke Nukem 3D, Virtual On). The original service at `www.sega.com/netlink/lobby/...` shut down long ago.
 
+```sh
+python3 netlink_zone.py --ip <IPv4 address of this machine, as the Saturns reach it>
+```
+
+| Guide | For |
+|---|---|
+| [Deploying](docs/deploy.md) | a server of your own: ports, service, bridges, control page |
+| [Patching discs](patch/README.md) | the Japanese SegaNet games, and the program sent to a waiting Saturn |
+| [Debugging](docs/debug.md) | calls that don't meet, freezes, the log |
+| [Architecture](docs/architecture.md) | changing the code; `make docs` makes its documentation |
+
 Python, standard library only. `netlink_zone.py` runs three servers:
 
 - **Lobby pages** (HTTP): `/netlink/lobby/<game>/index.html`, the page the game's NetLink Zone menu opens, and
@@ -40,7 +51,7 @@ zone remembers which game's page each player opened, so any short number means t
 to one ID are connected to each other too, for programs that need no waiting side. Until someone dials it, a game makes
 room for a newer one once its player has 4 open.
 
-The bridge needs `"netlink_zone": "http://<server IPv4>:<HTTP port>"` in its `data/config.json`.
+The bridge needs the zone's address, [see](docs/deploy.md#point-the-bridges-at-it).
 
 ### Waiting on a real Saturn (Daytona)
 
@@ -65,7 +76,7 @@ others are told that it is taken.
 After a race, keep the same roles and use **Wait** and **Dial** in the game's own menu: for an hour from the race's
 start, the zone connects the same two players again. Loading a lobby page ends that, for both.
 
-How it works: the link sends a 1368-byte program (`saturn_wait.c`), which the game's browser runs. It starts Wait from
+How it works: the link sends a 1368-byte program ([`patch/saturn_wait`](patch/README.md)), which the game's browser runs. It starts Wait from
 the player's own disc and, in memory only, adds `DT0` to the game's modem setup text. So the game calls `0`, its own
 bridge, before it waits. The bridge asks the zone about that call, gets `relay 20000 <token> ring`, and stays on the
 line. When the opponent is there it sends the Saturn the word `RING`, the game answers `ata`, the bridge sends
@@ -105,13 +116,21 @@ The zone joins a call to `#0xx#` with one to `#nxx#` for the same game `xx`, who
 most. Players of the DreamPi matching service are not on the zone, nor the other way round. US discs patched the same way
 work too. Checked only by the automated tests: no such disc has been tried.
 
-A disc can also be patched to take any player name, on the Japanese and the US modem alike. Then every player does the
+A disc can also be [patched to take any player name](patch/README.md), on the Japanese and the US modem alike. Then every player does the
 same: choose a name, pick challenge. The disc calls `000xx`, and stays on the line until the zone has an opponent for the
 same game `xx`; the zone tells one bridge to ring (`RING`) and the other to make its player the caller (`DIAL`), so the
 players need not agree on anything. Any number can wait at once, and are paired in the order they came. The bridge must
 know `DIAL` (ESP-SaturnModem-bridge of the same date or later). In Puzzle Bobble 3, two real Saturns, one with a Japanese
 modem and one with a US modem, played this way without losing data, and were paired again when they dialed a second time.
-Virtua Fighter Remix was played between two emulators only.
+The other nine games were tried between two emulators only.
+
+These players have a lobby of their own, at `/netlink/players`, for a phone or PC: who is there, who waits, for which game,
+and who plays. Open it with the Lobby link on your bridge's own page to pick an opponent: you then meet only that player.
+Pick each other to be sure. If only one of you picks, the other goes to whoever comes first, except that a caller who
+picked them, on the line for the same game, has priority for up to 60 seconds. A pick stays until you change it, or until that
+player has been gone for an hour. Anyone who can open the page sees the names, but no addresses. The link holds a key that
+stands for your bridge until it restarts: don't share it. Checked with the automated tests and two emulators, not on real
+Saturns yet.
 
 Not built yet: original discs, without a patch. US discs already work that way, as the lobby page sends the console a
 program, but a SegaNet game has no browser to open a page. The bridge does answer its first call, so the zone could act as
@@ -139,49 +158,6 @@ sudo sh emulator_ppp.sh      # before the emulator; Ctrl-C undoes its firewall r
 It needs pppd, dnsmasq and iptables, and opens TCP 65432 and UDP 20001-20002 (direct game codes) while it runs.
 `--trace FILE` after the script's name records every byte of each game, with timestamps.
 
-## Run
-
-```sh
-python3 netlink_zone.py --ip <public IPv4 of this machine>
-```
-
-- HTTP uses port 80: run as root, or `sudo setcap cap_net_bind_service=+ep $(readlink -f $(which python3))`,
-  or `--http-port 8080` behind a port forward. IRC uses 6667, the game relay UDP 20000 (`--relay-port`). Open
-  all three in the firewall.
-- `--ip` goes into the chat links, so it must be an address the Saturns can reach. The browser formats the
-  chat server as `a.b.c.d:port`, so use an IPv4 address, not a name.
-- Options: `--rooms` (always listed, default `#daytona,#rally,#bomber,#duke,#virtualon`), `--max-clients` (200),
-  `--max-per-ip` (4), `--verbose` (also logs chat and every line sent).
-- Fixed limits, at the top of `netlink_zone.py`: 200 open games (4 per address), 200 web connections (16 per
-  address, closed after 30 s of silence), and per chat client 10 rooms and 2 commands a second after the first 20.
-  A chat client more than 500 lines behind on reading is dropped.
-- The log never contains `PASS`: the browser sends the player's stored login password there.
-
-## Control page
-
-`http://127.0.0.1:8090/`, on the machine running the zone, shows the games being played (addresses, bytes relayed),
-open games and who dialed them, chat users, web connections, the settings and the last 200 log lines, every 2 seconds.
-It can end a game, close an open one and disconnect a chat user (who can come back). Ending a game stops its relay: the
-bridges hang up after 30 s of silence. Settings are changed with the options above and a restart.
-
-- From another machine, the safe way is a tunnel: `ssh -L 8090:127.0.0.1:8090 <server>`, then the same address.
-- Or let your network reach it, with a password (any user name):
-  `NETLINK_ZONE_PASSWORD=... python3 netlink_zone.py --control-host 0.0.0.0 ...`. The password travels unencrypted, so
-  don't open this port to the internet.
-- `--control-port` changes the port; `0` turns the page off.
-
-## Point a Saturn at it
-
-On the bridge, in `data/config.json`:
-
-```json
-"netlink_zone": "http://<server IPv4>:<HTTP port>"
-```
-
-The bridge then sends `www.sega.com` to the zone and asks it about each number dialed.
-
-Then in the game: NetLink, NetLink Zone.
-
 ## Not known yet
 
 How the original lobby page started the chat: the browser takes `pwchat://` links, and builds its own room
@@ -192,5 +168,5 @@ from `chat_links()`; `test.html` lists all of them. Open it from the Saturn, try
 ## Test
 
 ```sh
-python3 -m unittest -v
+make -j3 test
 ```

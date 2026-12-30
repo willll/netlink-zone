@@ -1,0 +1,22 @@
+# make docs; what is not set here is doxygen's default
+PROJECT_NAME = "NetLink Zone"
+PROJECT_BRIEF = "Community lobby, chat and game relay for Sega Saturn NetLink games"
+OUTPUT_DIRECTORY = build/docs
+INPUT = README.md docs patch netlink_zone.py emulator_modem.py zone
+FILE_PATTERNS = *.py *.c *.md
+EXCLUDE_PATTERNS = test_*.py */build/*
+RECURSIVE = YES
+USE_MDFILE_AS_MAINPAGE = README.md
+PYTHON_DOCSTRING = NO
+JAVADOC_AUTOBRIEF = YES
+EXTRACT_PRIVATE = YES
+EXTRACT_STATIC = YES
+SOURCE_BROWSER = YES
+MARKDOWN_ID_STYLE = GITHUB
+MACRO_EXPANSION = YES
+EXPAND_ONLY_PREDEF = YES
+PREDEFINED = STAYS= STAYS_DATA= "__attribute__(x)="
+GENERATE_LATEX = NO
+QUIET = YES
+# something new without a comment fails "make docs"
+WARN_AS_ERROR = FAIL_ON_WARNINGS

@@ -1,0 +1,23 @@
+# NetLink Zone under systemd: see docs/deploy.md
+[Unit]
+Description=NetLink Zone, lobby and relay for Sega Saturn NetLink games
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# change the address to the one the players' Saturns reach
+ExecStart=/usr/bin/python3 -u /opt/netlink-zone/netlink_zone.py --ip 203.0.113.5
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

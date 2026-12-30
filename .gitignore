@@ -1,2 +1,10 @@
 __pycache__/
 *.log
+build/
+# disc images and Sega's files never belong here
+*.cue
+*.iso
+*.img
+*.zip
+*.bin
+!patch/saturn_wait/saturn_wait.bin

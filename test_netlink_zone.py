@@ -2,16 +2,18 @@
 import base64
 import io
 import json
+import random
 import socket
+import struct
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 
-import netlink_zone as nz
-import random
-import struct
+from zone import control, irc, ppp, programs, rules, server, twocallers, web
+from zone import relay as zone_relay
 
 SATURN_UA = 'Mozilla/2.0 (compatible; PlanetWeb/1.114 Rally; SEGA Saturn; TV; 640,480)'
 
@@ -21,8 +23,8 @@ class Zone(unittest.TestCase):
         self.out = io.StringIO()
         self._redirect = redirect_stdout(self.out)
         self._redirect.__enter__()
-        self.hub = nz.Hub(['#daytona'], max_per_ip=3)
-        self.web, self.irc, self.relay = nz.start('10.0.0.5', 0, 0, self.hub, host='127.0.0.1', relay_port=0)
+        self.hub = server.Hub(['#daytona'], max_per_ip=3)
+        self.web, self.irc, self.relay = server.start('10.0.0.5', 0, 0, self.hub, host='127.0.0.1', relay_port=0)
         self.socks = []
 
     def tearDown(self):
@@ -100,7 +102,7 @@ class Zone(unittest.TestCase):
         code, r2 = self.get(f'/netlink/dial?number={gid}&ip=192.168.168.2')
         self.assertEqual(code, 200)
         self.assertNotIn(f'join?id={gid}', self.get('/netlink/lobby/daytona/index.html')[1])  # full
-        self.assertIsNone(self.hub.dial('10.0.0.9', gid))  # a third player
+        self.assertIsNone(self.hub.matchmaker.dial('10.0.0.9', gid))  # a third player
         # the relay: nothing passes before the match, then everything both ways
         relay = ('127.0.0.1', self.relay.getsockname()[1])
         u1, u2 = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
@@ -127,59 +129,59 @@ class Zone(unittest.TestCase):
         self.assertEqual(self.get('/netlink/dial?number=%231*2*3*4%23&ip=127.0.0.1')[0], 200)  # an old code
         self.assertEqual(self.get('/netlink/dial?number=&ip=10.0.0.4')[0], 404)  # no page opened: no game
         self.get(f'/netlink/lobby/daytona/join?id={gid}')
-        self.assertEqual(self.hub.pending['127.0.0.1'][0], gid)
-        self.assertIsNotNone(self.hub.dial('10.0.0.4', gid))  # typed: works without the page
+        self.assertEqual(self.hub.state.games.pending['127.0.0.1'][0], gid)
+        self.assertIsNotNone(self.hub.matchmaker.dial('10.0.0.4', gid))  # typed: works without the page
                 # a player dialing again replaces its own call, it doesn't fill the game
-        gid = self.hub.create_game('10.0.0.7', 'daytona')
-        t1 = self.hub.dial('10.0.0.7', gid)
-        t2 = self.hub.dial('10.0.0.7', gid)
+        gid = self.hub.lobby.create_game('10.0.0.7', 'daytona')
+        t1 = self.hub.matchmaker.dial('10.0.0.7', gid)
+        t2 = self.hub.matchmaker.dial('10.0.0.7', gid)
         self.assertNotEqual(t1, t2)
-        self.assertEqual(self.hub.open_games('daytona'), [(gid, 'a player', 'calls', 0)])
-        self.assertIsNone(self.hub.hello(t1, ('10.0.0.7', 1)))
+        self.assertEqual(self.hub.lobby.open_games('daytona'), [(gid, 'a player', 'calls', 0)])
+        self.assertIsNone(self.hub.matchmaker.hello(t1, ('10.0.0.7', 1)))
 
     def test_dial_from_the_chat(self):
-        dial, hub = self.hub.dial, self.hub
-        game = lambda token: hub.tokens[token]['id']
+        dial, hub = self.hub.matchmaker.dial, self.hub
+        game = lambda token: hub.state.calls.tokens[token]['id']
         self.assertIsNone(dial('127.0.0.1', '9839'))  # never chatted: an ordinary call
         a, _ = self.login('alice')
         w, _ = self.login('watcher')
         a.sendall(b'JOIN #daytona\r\nQUIT\r\n')
         w.sendall(b'JOIN #daytona\r\n')
         self.read(w)
-        hub.chatted['127.0.0.1'] = ('#daytona', 'alice', time.time())  # watcher shares her address
+        hub.state.visitors.chatted['127.0.0.1'] = ('#daytona', 'alice', time.time())  # watcher shares her address
         for n in ('18007798852', '0', '00', '#1*2*3*4#', ''):  # the ISP, direct calls, no number
             self.assertIsNone(dial('127.0.0.1', n))
         t1 = dial('127.0.0.1', '9839')  # an old ID in the dial box
         gid = game(t1)
         self.assertIn(f'alice is dialing: leave the chat with Wait to play (game {gid})', self.read(w))
         self.assertIsNone(dial('10.0.0.9', '9839'))  # somebody who wasn't in the chat
-        hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
-        hub.chatted['10.0.0.3'] = ('#rally', 'carol', time.time())
-        hub.chatted['10.0.0.4'] = ('#daytona', 'dave', time.time() - nz.GAME_OPEN - 1)
+        hub.state.visitors.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
+        hub.state.visitors.chatted['10.0.0.3'] = ('#rally', 'carol', time.time())
+        hub.state.visitors.chatted['10.0.0.4'] = ('#daytona', 'dave', time.time() - rules.GAME_OPEN - 1)
         self.assertNotEqual(game(dial('10.0.0.3', '5')), gid)  # another game's room
         self.assertIsNone(dial('10.0.0.4', '5'))  # chatted too long ago
         t2 = dial('10.0.0.2', '1234')
         self.assertEqual(game(t2), gid)
-        self.assertIsNone(hub.hello(t1, ('127.0.0.1', 1)))
-        self.assertEqual(hub.hello(t2, ('10.0.0.2', 1)), ('127.0.0.1', 1))
+        self.assertIsNone(hub.matchmaker.hello(t1, ('127.0.0.1', 1)))
+        self.assertEqual(hub.matchmaker.hello(t2, ('10.0.0.2', 1)), ('127.0.0.1', 1))
 
     def test_dial_from_the_chat_after_a_miss(self):
-        dial, hub = self.hub.dial, self.hub
-        game = lambda token: hub.tokens[token]['id']
+        dial, hub = self.hub.matchmaker.dial, self.hub
+        game = lambda token: hub.state.calls.tokens[token]['id']
         for n in '234':
-            hub.chatted['10.0.0.' + n] = ('#daytona', 'p' + n, time.time())
+            hub.state.visitors.chatted['10.0.0.' + n] = ('#daytona', 'p' + n, time.time())
         t = dial('10.0.0.2', '1')
         self.assertEqual(game(dial('10.0.0.2', '1')), game(t))  # redials: its own game again
-        for c in hub.tokens.values():
-            c['at'] -= nz.ANSWER_TIME + 1  # 2 hung up long ago
+        for c in hub.state.calls.tokens.values():
+            c['at'] -= rules.ANSWER_TIME + 1  # 2 hung up long ago
         t3 = dial('10.0.0.3', '1')
         self.assertNotEqual(game(t3), game(t))
         self.assertEqual(game(dial('10.0.0.2', '1')), game(t3))  # 2 redials: meets 3, who is on the line
         self.assertNotEqual(game(dial('10.0.0.4', '1')), game(t3))  # a third player: a game of its own
         # a game opened in the lobby by someone in the room, not dialed yet
-        hub.games.clear(), hub.tokens.clear()
-        gid = hub.create_game('10.0.0.2', 'daytona')
-        hub.expect('10.0.0.2', gid)
+        hub.state.games.open.clear(), hub.state.calls.tokens.clear()
+        gid = hub.lobby.create_game('10.0.0.2', 'daytona')
+        hub.lobby.expect('10.0.0.2', gid)
         self.assertEqual([game(dial('10.0.0.' + n, '1')) for n in '32'], [gid, gid])
 
     def test_chat_after_opening_another_game(self):
@@ -190,11 +192,11 @@ class Zone(unittest.TestCase):
             a, _ = self.login('alice')
             a.sendall(b'JOIN (null)\r\nQUIT\r\n')
             self.read(a)
-            self.hub.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
-            t1, t2 = self.hub.dial('127.0.0.1', '9839'), self.hub.dial('10.0.0.2', '9839')
-            self.assertEqual(self.hub.tokens[t1]['id'], self.hub.tokens[t2]['id'])
-            self.assertEqual(self.hub.tokens[t1]['id'] == gid, meets)  # the lobby game only if it is this room's
-            self.hub.games.clear(), self.hub.tokens.clear()
+            self.hub.state.visitors.chatted['10.0.0.2'] = ('#daytona', 'bob', time.time())
+            t1, t2 = self.hub.matchmaker.dial('127.0.0.1', '9839'), self.hub.matchmaker.dial('10.0.0.2', '9839')
+            self.assertEqual(self.hub.state.calls.tokens[t1]['id'], self.hub.state.calls.tokens[t2]['id'])
+            self.assertEqual(self.hub.state.calls.tokens[t1]['id'] == gid, meets)  # the lobby game only if it is this room's
+            self.hub.state.games.open.clear(), self.hub.state.calls.tokens.clear()
 
     def ring_setup(self):
         """A caller from the chat room, and an emulator of the same room waiting on this host."""
@@ -204,14 +206,14 @@ class Zone(unittest.TestCase):
         for u in (peer, call, probe):
             u.bind(('127.0.0.1', 0))
             u.settimeout(3)
-        old = nz.WAIT_TCP, nz.WAIT_UDP, nz.CALL_UDP
-        self.addCleanup(lambda: [setattr(nz, k, v) for k, v in zip(('WAIT_TCP', 'WAIT_UDP', 'CALL_UDP'), old)])
-        nz.WAIT_TCP, nz.WAIT_UDP, nz.CALL_UDP = srv.getsockname()[1], peer.getsockname()[1], probe.getsockname()[1]
+        old = zone_relay.WAIT_TCP, zone_relay.WAIT_UDP, zone_relay.CALL_UDP
+        self.addCleanup(lambda: [setattr(zone_relay, k, v) for k, v in zip(('WAIT_TCP', 'WAIT_UDP', 'CALL_UDP'), old)])
+        zone_relay.WAIT_TCP, zone_relay.WAIT_UDP, zone_relay.CALL_UDP = srv.getsockname()[1], peer.getsockname()[1], probe.getsockname()[1]
         probe.close()
         self.socks += [srv, peer, call]
         now = time.time()
-        self.hub.chatted = {'10.0.0.2': ('#daytona', 'bob', now), '127.0.0.1': ('#daytona', 'kronos', now)}
-        relay, token = ('127.0.0.1', self.relay.getsockname()[1]), self.hub.dial('10.0.0.2', '9839')
+        self.hub.state.visitors.chatted = {'10.0.0.2': ('#daytona', 'bob', now), '127.0.0.1': ('#daytona', 'kronos', now)}
+        relay, token = ('127.0.0.1', self.relay.getsockname()[1]), self.hub.matchmaker.dial('10.0.0.2', '9839')
         return srv, peer, call, lambda: call.sendto(b'HELLO ' + token.encode(), relay), relay
 
     def test_ring_a_waiting_player(self):
@@ -231,96 +233,96 @@ class Zone(unittest.TestCase):
         hello()
         self.assertEqual(call.recv(64), b'MATCH')
         call.sendto(b'from the caller', relay)
-        self.assertEqual(peer.recvfrom(64), (b'from the caller', ('127.0.0.1', nz.CALL_UDP)))
-        peer.sendto(b'from kronos', ('127.0.0.1', nz.CALL_UDP))
+        self.assertEqual(peer.recvfrom(64), (b'from the caller', ('127.0.0.1', zone_relay.CALL_UDP)))
+        peer.sendto(b'from kronos', ('127.0.0.1', zone_relay.CALL_UDP))
         self.assertEqual(call.recv(64), b'from kronos')
 
     def test_wait_on_a_saturn(self):
         relay = ('127.0.0.1', self.relay.getsockname()[1])
-        self.assertIsNone(self.hub.dial('127.0.0.1', '0'))  # a direct call's code, until the Wait link is used
+        self.assertIsNone(self.hub.matchmaker.dial('127.0.0.1', '0'))  # a direct call's code, until the Wait link is used
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/wait') as r:
-            self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.WAIT_PROGRAM))
+            self.assertEqual((r.headers['Content-Type'], r.read()), (programs.PROGRAM_TYPE, programs.WAIT_PROGRAM))
         for page in ('index.html', 'create'):  # every game has the same links
             for game in ('duke', 'bomber', 'rally', 'any-other-name'):
                 self.assertRegex(self.get(f'/netlink/lobby/{game}/{page}')[1], r'<A HREF="wait(\?id=\d{4})?">')
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/duke/wait') as r:
-            self.assertEqual(r.read(), nz.WAIT_PROGRAM)
-        self.assertTrue(self.hub.waits(self.hub.dial('127.0.0.1', '0')))
-        self.hub.games.clear(), self.hub.tokens.clear(), self.hub.chatted.clear(), self.hub.waiting.clear()
-        self.hub.wait('127.0.0.1', 'daytona')
-        self.assertTrue(len(nz.WAIT_PROGRAM) % 4 == 0 and b'\\N3DT0\r\0' in nz.WAIT_PROGRAM)
+            self.assertEqual(r.read(), programs.WAIT_PROGRAM)
+        self.assertTrue(self.hub.matchmaker.waits(self.hub.matchmaker.dial('127.0.0.1', '0')))
+        self.hub.state.games.open.clear(), self.hub.state.calls.tokens.clear(), self.hub.state.visitors.chatted.clear(), self.hub.state.games.waiting.clear()
+        self.hub.lobby.wait('127.0.0.1', 'daytona')
+        self.assertTrue(len(programs.WAIT_PROGRAM) % 4 == 0 and b'\\N3DT0\r\0' in programs.WAIT_PROGRAM)
         code, answer = self.get('/netlink/dial?number=0')
         self.assertRegex(answer, r'^relay \d+ [0-9a-f]{16} ring$')
         # A second one who waits gets its own game, and a caller from the chat finds one that waits.
-        self.hub.wait('3.3.3.3', 'daytona')
-        other = self.hub.dial('3.3.3.3', '00')
+        self.hub.lobby.wait('3.3.3.3', 'daytona')
+        other = self.hub.matchmaker.dial('3.3.3.3', '00')
         mine = answer.split()[2]
-        self.assertNotEqual(self.hub.tokens[mine]['id'], self.hub.tokens[other]['id'])
+        self.assertNotEqual(self.hub.state.calls.tokens[mine]['id'], self.hub.state.calls.tokens[other]['id'])
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as a, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as b:
             for u in (a, b):
                 u.settimeout(3)
             a.sendto(b'HELLO ' + mine.encode(), relay)
             time.sleep(0.2)
-            self.hub.chatted['4.4.4.4'] = ('#daytona', 'dan', time.time())
-            self.hub.close_game(self.hub.tokens[other]['id'])
-            caller = self.hub.dial('4.4.4.4', '9839')
-            self.assertEqual(self.hub.tokens[caller]['id'], self.hub.tokens[mine]['id'])
+            self.hub.state.visitors.chatted['4.4.4.4'] = ('#daytona', 'dan', time.time())
+            self.hub.desk.close_game(self.hub.state.calls.tokens[other]['id'])
+            caller = self.hub.matchmaker.dial('4.4.4.4', '9839')
+            self.assertEqual(self.hub.state.calls.tokens[caller]['id'], self.hub.state.calls.tokens[mine]['id'])
             b.sendto(b'HELLO ' + caller.encode(), relay)
             self.assertEqual(b.recv(64), b'MATCH')
             a.sendto(b'HELLO ' + mine.encode(), relay)
             self.assertEqual(a.recv(64), b'MATCH')
             b.sendto(b'from the caller', relay)
             self.assertEqual(a.recv(64), b'from the caller')
-            self.assertIsNone(self.hub.two_callers(b.getsockname()))
+            self.assertIsNone(self.hub.relays.two_callers(b.getsockname()))
         # The caller first: the one who waits joins it.
-        self.hub.leave_rival('4.4.4.4')  # not a rematch
-        caller = self.hub.dial('4.4.4.4', '9839')
-        self.assertFalse(self.hub.waits(caller))
-        self.assertEqual(self.hub.tokens[self.hub.dial('3.3.3.3', '0')]['id'], self.hub.tokens[caller]['id'])
+        self.hub.lobby.visit('4.4.4.4', 'daytona')  # not a rematch
+        caller = self.hub.matchmaker.dial('4.4.4.4', '9839')
+        self.assertFalse(self.hub.matchmaker.waits(caller))
+        self.assertEqual(self.hub.state.calls.tokens[self.hub.matchmaker.dial('3.3.3.3', '0')]['id'], self.hub.state.calls.tokens[caller]['id'])
 
     def test_dial_on_a_saturn(self):
         # DIAL_PROGRAM is WAIT_PROGRAM but for the launch code and the call to 0
-        self.assertEqual(len(nz.DIAL_PROGRAM), len(nz.WAIT_PROGRAM))
-        self.assertEqual(sum(a != b for a, b in zip(nz.DIAL_PROGRAM, nz.WAIT_PROGRAM)), 5)
-        self.assertTrue(b'\\N3\r\0' in nz.DIAL_PROGRAM and b'\x07Ric' in nz.DIAL_PROGRAM)
-        self.hub.wait('3.3.3.3', 'daytona')
-        waiter = self.hub.dial('3.3.3.3', '0')
-        self.hub.wait('127.0.0.1', 'daytona')  # it waited before: the Dial link ends that
+        self.assertEqual(len(programs.DIAL_PROGRAM), len(programs.WAIT_PROGRAM))
+        self.assertEqual(sum(a != b for a, b in zip(programs.DIAL_PROGRAM, programs.WAIT_PROGRAM)), 5)
+        self.assertTrue(b'\\N3\r\0' in programs.DIAL_PROGRAM and b'\x07Ric' in programs.DIAL_PROGRAM)
+        self.hub.lobby.wait('3.3.3.3', 'daytona')
+        waiter = self.hub.matchmaker.dial('3.3.3.3', '0')
+        self.hub.lobby.wait('127.0.0.1', 'daytona')  # it waited before: the Dial link ends that
         with urllib.request.urlopen(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/dial') as r:
-            self.assertEqual((r.headers['Content-Type'], r.read()), (nz.WAIT_TYPE, nz.DIAL_PROGRAM))
-        self.assertIsNone(self.hub.dial('127.0.0.1', '0'))
+            self.assertEqual((r.headers['Content-Type'], r.read()), (programs.PROGRAM_TYPE, programs.DIAL_PROGRAM))
+        self.assertIsNone(self.hub.matchmaker.dial('127.0.0.1', '0'))
         code, answer = self.get('/netlink/dial?number=7')  # without having been in the chat
         self.assertRegex(answer, r'^relay \d+ [0-9a-f]{16}$')
-        self.assertEqual(self.hub.tokens[answer.split()[2]]['id'], self.hub.tokens[waiter]['id'])
+        self.assertEqual(self.hub.state.calls.tokens[answer.split()[2]]['id'], self.hub.state.calls.tokens[waiter]['id'])
 
     def test_rematch(self):
         """Two pairs race; after it, each game's own menu finds the same opponent, whoever comes first."""
         hub, now = self.hub, time.time()
         a, b, c, d = ('10.0.1.%d' % n for n in range(1, 5))
-        game = lambda token: hub.tokens[token]['id']
+        game = lambda token: hub.state.calls.tokens[token]['id']
         def race(waiter, caller):
-            t1, t2 = hub.dial(waiter, '0'), hub.dial(caller, '7')
+            t1, t2 = hub.matchmaker.dial(waiter, '0'), hub.matchmaker.dial(caller, '7')
             self.assertEqual(game(t1), game(t2))
-            hub.hello(t1, (waiter, 1)), self.assertTrue(hub.hello(t2, (caller, 1)))
+            hub.matchmaker.hello(t1, (waiter, 1)), self.assertTrue(hub.matchmaker.hello(t2, (caller, 1)))
         for w, x in ((a, b), (c, d)):
-            hub.wait(w, 'daytona'), hub.wait(x, 'daytona', waits=False)
+            hub.lobby.wait(w, 'daytona'), hub.lobby.wait(x, 'daytona', waits=False)
             race(w, x)
         for p in (a, b, c, d):  # a race longer than GAME_OPEN
-            hub.chatted[p] = (*hub.chatted[p][:2], now - nz.GAME_OPEN - 60)
-        ta, tc = hub.dial(a, '0'), hub.dial(c, '0')
-        td = hub.dial(d, '7194')
+            hub.state.visitors.chatted[p] = (*hub.state.visitors.chatted[p][:2], now - rules.GAME_OPEN - 60)
+        ta, tc = hub.matchmaker.dial(a, '0'), hub.matchmaker.dial(c, '0')
+        td = hub.matchmaker.dial(d, '7194')
         self.assertEqual((game(td), game(ta) != game(tc)), (game(tc), True))
-        hub.wait('10.0.1.9', 'daytona', waits=False)
-        t9 = hub.dial('10.0.1.9', '7')
+        hub.lobby.wait('10.0.1.9', 'daytona', waits=False)
+        t9 = hub.matchmaker.dial('10.0.1.9', '7')
         self.assertNotIn(game(t9), (game(ta), game(tc)))  # a stranger takes neither
-        hub.close_game(game(ta))
-        tb = hub.dial(b, '7')  # the caller first: not to 9, who is on the line too
-        self.assertEqual(game(hub.dial(a, '0')), game(tb))
-        self.assertEqual(hub.to_ring(tb), [a])
-        hub.close_game(game(tb))
-        hub.leave_rival(b)  # b goes back to the web pages: a is free as well
-        ta = hub.dial(a, '0')
-        self.assertFalse({a, b} & set(hub.rivals))
+        hub.desk.close_game(game(ta))
+        tb = hub.matchmaker.dial(b, '7')  # the caller first: not to 9, who is on the line too
+        self.assertEqual(game(hub.matchmaker.dial(a, '0')), game(tb))
+        self.assertEqual(hub.matchmaker.to_ring(tb), [a])
+        hub.desk.close_game(game(tb))
+        hub.lobby.visit(b, 'daytona')  # b goes back to the web pages: a is free as well
+        ta = hub.matchmaker.dial(a, '0')
+        self.assertFalse({a, b} & set(hub.state.games.rivals))
         self.assertEqual(game(ta), game(t9))  # and meets the stranger, who is still on the line
 
     def test_wait_in_the_other_games(self):
@@ -328,20 +330,20 @@ class Zone(unittest.TestCase):
         hub, me, port = self.hub, '127.0.0.1', 0
         for game in ('rally', 'bomber', 'duke', 'virtualon'):
             gid = self.get(f'/netlink/lobby/{game}/create')[1].split('Game ID: ')[1][:4]
-            hub.expect('10.0.2.2', gid)  # who joined it on the lobby page
+            hub.lobby.expect('10.0.2.2', gid)  # who joined it on the lobby page
             for again in (False, True):  # then a rematch from the games' own menus
                 code, body = self.get(f'/netlink/dial?number=0&ip={me}')
                 self.assertTrue(code == 200 and body.split()[3:] == ['ring'], body)
-                w, c = body.split()[2], hub.dial('10.0.2.2', '1')
-                self.assertEqual((hub.tokens[w]['id'], hub.waits(c)), (hub.tokens[c]['id'], False))
-                self.assertEqual(hub.tokens[w]['id'] == gid, not again)
+                w, c = body.split()[2], hub.matchmaker.dial('10.0.2.2', '1')
+                self.assertEqual((hub.state.calls.tokens[w]['id'], hub.matchmaker.waits(c)), (hub.state.calls.tokens[c]['id'], False))
+                self.assertEqual(hub.state.calls.tokens[w]['id'] == gid, not again)
                 port += 1
-                self.assertIsNone(hub.hello(w, (me, port)))
-                self.assertEqual(hub.hello(c, ('10.0.2.2', port)), (me, port))
-            hub.leave_rival(me)
-        hub.chatted = {'10.0.2.3': ('#duke', 'eve', time.time()), '10.0.2.4': ('#daytona', 'fay', time.time())}
-        self.assertTrue(hub.waits(hub.dial('10.0.2.3', '0')))
-        self.assertIsNone(hub.dial('10.0.2.4', '0'))  # Daytona: only after its Wait link
+                self.assertIsNone(hub.matchmaker.hello(w, (me, port)))
+                self.assertEqual(hub.matchmaker.hello(c, ('10.0.2.2', port)), (me, port))
+            hub.lobby.visit(me, game)
+        hub.state.visitors.chatted = {'10.0.2.3': ('#duke', 'eve', time.time()), '10.0.2.4': ('#daytona', 'fay', time.time())}
+        self.assertTrue(hub.matchmaker.waits(hub.matchmaker.dial('10.0.2.3', '0')))
+        self.assertIsNone(hub.matchmaker.dial('10.0.2.4', '0'))  # Daytona: only after its Wait link
 
     def test_codes_of_patched_discs(self):
         """Japanese SegaNet games: no lobby, no browser. #0xx# waits for a caller of #nxx#."""
@@ -356,30 +358,30 @@ class Zone(unittest.TestCase):
             (a, ta, wa), (b, tb, wb) = first, second
             self.assertNotEqual(wa, wb)
             n[0] += 1
-            self.assertIsNone(hub.hello(ta, (a, n[0])))
+            self.assertIsNone(hub.matchmaker.hello(ta, (a, n[0])))
             n[0] += 1
-            self.assertEqual(hub.hello(tb, (b, n[0])), (a, n[0] - 1))
+            self.assertEqual(hub.matchmaker.hello(tb, (b, n[0])), (a, n[0] - 1))
 
         w = call('127.0.0.1', '#012#')
-        game = lambda c: hub.tokens[c[1]]['id']
+        game = lambda c: hub.state.calls.tokens[c[1]]['id']
         self.assertTrue(w[2])
         self.assertNotEqual(game(call('10.0.3.4', '#113#')), game(w))  # another game
         self.assertNotEqual(game(call('10.0.3.5', '#012#')), game(w))  # two who wait
         meet(w, call('10.0.3.2', '#112#'))
         c = call('10.0.3.2', '#112#')  # who dials first doesn't matter, and nobody is tied to its last opponent
-        self.assertEqual(game(c), next(g for g, v in hub.games.items() if v['by'] == '10.0.3.5'))
-        hub.games.clear(), hub.tokens.clear()
+        self.assertEqual(game(c), next(g for g, v in hub.state.games.open.items() if v['by'] == '10.0.3.5'))
+        hub.state.games.open.clear(), hub.state.calls.tokens.clear()
         c = call('10.0.3.2', '#112#')
         self.assertNotEqual(game(call('10.0.3.6', '#112#')), game(c))  # two who dial
         meet(c, call('10.0.3.7', '#012#'))
-        hub.games.clear(), hub.tokens.clear()  # 10.0.3.6 still calls
+        hub.state.games.open.clear(), hub.state.calls.tokens.clear()  # 10.0.3.6 still calls
         (ip, tw, _), (_, tc, _) = call('10.0.3.8', '#012#'), call('10.0.3.8', '#112#')  # two Saturns behind one address
-        self.assertIsNone(hub.hello(tw, (ip, 91)))
-        self.assertIsNone(hub.hello(tc, (ip, 92)))  # until 91 is heard again: it could be this Saturn's last call
-        self.assertEqual(hub.hello(tw, (ip, 91)), (ip, 92))
-        self.assertEqual((hub.rivals, hub.chatted), ({}, {}))
+        self.assertIsNone(hub.matchmaker.hello(tw, (ip, 91)))
+        self.assertIsNone(hub.matchmaker.hello(tc, (ip, 92)))  # until 91 is heard again: it could be this Saturn's last call
+        self.assertEqual(hub.matchmaker.hello(tw, (ip, 91)), (ip, 92))
+        self.assertEqual((hub.state.games.rivals, hub.state.visitors.chatted), ({}, {}))
         for bad in ('#12#', '#1234#', '#1*2*3*4#', '#١١١#'):
-            self.assertIsNone(hub.dial('10.0.3.9', bad))
+            self.assertIsNone(hub.matchmaker.dial('10.0.3.9', bad))
 
     def test_discs_that_take_any_name(self):
         """000xx: everybody dials the same; the zone pairs any number of players and tells one of each pair to call."""
@@ -392,22 +394,22 @@ class Zone(unittest.TestCase):
             return body.split()[2], (ip, port[0])
 
         a, gone, c, other = call('10.0.4.1'), call('10.0.4.2'), call('10.0.4.4'), call('10.0.4.3', '00082')
-        self.assertIsNone(hub.hello(*a))
-        self.assertIsNone(hub.hello(*other))  # another game
-        self.assertEqual(hub.hello(*c), a[1])  # the one in between never came: no matter
-        self.assertEqual((hub.hello(*a), hub.is_caller(a[1]), hub.is_caller(c[1])), (c[1], False, True))
+        self.assertIsNone(hub.matchmaker.hello(*a))
+        self.assertIsNone(hub.matchmaker.hello(*other))  # another game
+        self.assertEqual(hub.matchmaker.hello(*c), a[1])  # the one in between never came: no matter
+        self.assertEqual((hub.matchmaker.hello(*a), hub.relays.is_caller(a[1]), hub.relays.is_caller(c[1])), (c[1], False, True))
         waiting = [call(f'10.0.4.{n}') for n in (5, 6)]
         for n, w in enumerate(waiting):
-            self.assertEqual(hub.hello(*w), waiting[0][1] if n else None)
+            self.assertEqual(hub.matchmaker.hello(*w), waiting[0][1] if n else None)
         d, e, f = call('10.0.4.7'), call('10.0.4.7'), call('10.0.4.7')  # Saturns behind one address, or one that redials
-        self.assertIsNone(hub.hello(*d))
-        self.assertIsNone(hub.hello(*e))
-        self.assertEqual(hub.hello(*d), e[1])
-        self.assertIsNone(hub.hello(*f))
+        self.assertIsNone(hub.matchmaker.hello(*d))
+        self.assertIsNone(hub.matchmaker.hello(*e))
+        self.assertEqual(hub.matchmaker.hello(*d), e[1])
+        self.assertIsNone(hub.matchmaker.hello(*f))
         for _ in range(9):
             call('10.0.4.8')
-        self.assertEqual(sum(t['player'] == '10.0.4.8' for t in hub.tokens.values()), 4)
-        self.assertEqual((hub.games, hub.rivals, hub.chatted), ({}, {}, {}))
+        self.assertEqual(sum(t['player'] == '10.0.4.8' for t in hub.state.calls.tokens.values()), 4)
+        self.assertEqual((hub.state.games.open, hub.state.games.rivals, hub.state.visitors.chatted), ({}, {}, {}))
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u1, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u2:
             u1.settimeout(3), u2.settimeout(3)
             t1, t2 = call('127.0.0.1', '00083')[0].encode(), call('10.0.4.9', '00083')[0].encode()
@@ -418,94 +420,164 @@ class Zone(unittest.TestCase):
             u1.sendto(b'HELLO ' + t1, relay)
             self.assertEqual(u1.recv(64), b'MATCH')
 
+    def test_lobby_of_any_name_discs(self):
+        """Players see each other, and one who picked an opponent meets only that one; without a pick, anyone."""
+        hub, port = self.hub, [200]
+        keys = {n: f'{i:016x}' for i, n in enumerate(('Anna', 'Marc', 'Tom', 'Lea'), 1)}
+
+        def call(name, ip, number='00082'):
+            code, body = self.get(f'/netlink/dial?number={number}&ip={ip}&name={name}&key={keys[name]}')
+            self.assertEqual(code, 200)
+            port[0] += 1
+            return body.split()[2], (ip, port[0])
+
+        def pick(name, whom):
+            who = next((o['id'] for o in hub.players.rows() if o['name'] == whom), '')
+            r = urllib.request.Request(f'http://127.0.0.1:{self.web.server_address[1]}/netlink/players?key={keys[name]}&pick={who}',
+                                       data=b'')
+            with urllib.request.urlopen(r) as f:
+                return f.read().decode()
+
+        self.assertIn('Nobody is here', self.get('/netlink/players')[1])
+        for n in ('Anna', 'Marc'):
+            self.assertIn('not calling yet', self.get(f'/netlink/players?key={keys[n]}&name={n}')[1])
+        self.assertIn('You only play <b>Marc</b>', pick('Anna', 'Marc'))
+        self.assertIn('Anna <b>picked you</b>', self.get(f'/netlink/players?key={keys["Marc"]}')[1])
+        tom, anna = call('Tom', '10.0.5.3'), call('Anna', '10.0.5.1')
+        self.assertIsNone(hub.matchmaker.hello(*tom))
+        self.assertIsNone(hub.matchmaker.hello(*anna))  # not Tom
+        self.assertIsNone(hub.matchmaker.hello(*tom))
+        seen = self.get('/netlink/players')[1]
+        self.assertIn('waiting for Puzzle Bobble 3', seen)
+        self.assertNotIn('<button', seen)  # no key: only a look
+        for secret in (*keys.values(), '10.0.5.'):
+            self.assertNotIn(secret, seen)
+            self.assertNotIn(secret, self.get(f'/netlink/players?key={"f" * 16}')[1])
+        pick('Marc', 'Anna')
+        marc = call('Marc', '10.0.5.1')  # two Saturns in one home
+        self.assertEqual(hub.matchmaker.hello(*marc), anna[1])
+        self.assertEqual(hub.matchmaker.hello(*anna), marc[1])
+        self.assertEqual({o['name']: o['state'] for o in hub.players.rows() if o['name'] != 'Player'},
+                         {'Tom': 'waits', 'Anna': 'plays', 'Marc': 'plays'})
+        again = call('Tom', '10.0.5.3')
+        self.assertIsNone(hub.matchmaker.hello(*again))  # the same Saturn never meets itself
+        lea = call('Lea', '10.0.5.4')
+        pick('Lea', 'Marc')
+        self.assertIsNone(hub.matchmaker.hello(*lea))
+        self.assertIn('You play anyone', pick('Lea', 'nobody'))  # changed on the line
+        self.assertIn(hub.matchmaker.hello(*lea), (tom[1], again[1]))
+        # Tom waits for anyone, Anna picked Marc, Marc nobody: Marc is Anna's, if she comes in time
+        hub.state.calls.tokens.clear(), hub.state.relays.pairs.clear()
+        pick('Marc', ''), pick('Lea', '')
+        tom, anna = call('Tom', '10.0.5.3'), call('Anna', '10.0.5.1')  # Anna's modem still connects
+        marc = call('Marc', '10.0.5.2')
+        self.assertIsNone(hub.matchmaker.hello(*tom))
+        self.assertIsNone(hub.matchmaker.hello(*marc))
+        self.assertIsNone(hub.matchmaker.hello(*tom))
+        self.assertEqual(hub.matchmaker.hello(*anna), marc[1])
+        anna, marc = call('Anna', '10.0.5.1'), call('Marc', '10.0.5.2')
+        self.assertIsNone(hub.matchmaker.hello(*marc))
+        hub.state.calls.tokens[marc[0]]['since'] -= rules.ANSWER_TIME + 1
+        self.assertEqual(hub.matchmaker.hello(*marc), tom[1])
+        with hub.state.lock:
+            for p in hub.state.players.known.values():
+                if p['name'] == 'Marc':
+                    p['at'] -= rules.PLAYER_KEPT + 1  # gone for good: who picked him takes anyone
+        hub.players.rows()
+        self.assertEqual({p['pick'] for p in hub.state.players.known.values()}, {''})
+        for i in range(20):
+            hub.players.seen(f'{i + 99:016x}', '<b>', '10.0.6.6')
+        self.assertEqual(sum(p['ip'] == '10.0.6.6' for p in hub.state.players.known.values()), rules.PLAYERS_PER_IP)
+        self.assertNotIn(keys['Anna'], self.out.getvalue())
+
     def test_choose_an_opponent(self):
         """The Dial link of a game's page calls that game, not the first one waiting."""
         for n in '56':
-            self.hub.wait('10.0.1.' + n, 'daytona')
-            token = self.hub.dial('10.0.1.' + n, '0')
-        gid = self.hub.tokens[token]['id']
-        self.assertEqual(len(self.hub.open_games('daytona')), 2)
+            self.hub.lobby.wait('10.0.1.' + n, 'daytona')
+            token = self.hub.matchmaker.dial('10.0.1.' + n, '0')
+        gid = self.hub.state.calls.tokens[token]['id']
+        self.assertEqual(len(self.hub.lobby.open_games('daytona')), 2)
         page = self.get(f'/netlink/lobby/daytona/join?id={gid}')[1]
         self.assertLess(page.index(f'HREF="dial?id={gid}"'), page.index('xs028000'))
         self.assertNotIn('HREF="wait', page)  # that player waits already
         web = f'http://127.0.0.1:{self.web.server_address[1]}/netlink/lobby/daytona/'
         with urllib.request.urlopen(f'{web}dial?id={gid}') as r:
-            self.assertEqual(r.read(), nz.DIAL_PROGRAM)
-        self.assertEqual(self.hub.tokens[self.hub.dial('127.0.0.1', '7')]['id'], gid)
-        self.get('/netlink/lobby/daytona/join?id=' + next(g for g in self.hub.games if g != gid))
+            self.assertEqual(r.read(), programs.DIAL_PROGRAM)
+        self.assertEqual(self.hub.state.calls.tokens[self.hub.matchmaker.dial('127.0.0.1', '7')]['id'], gid)
+        self.get('/netlink/lobby/daytona/join?id=' + next(g for g in self.hub.state.games.open if g != gid))
         urllib.request.urlopen(web + 'dial').close()  # the lobby's own link forgets the page opened before
-        self.assertNotIn('127.0.0.1', self.hub.pending)
+        self.assertNotIn('127.0.0.1', self.hub.state.games.pending)
 
     def test_two_want_the_same_opponent(self):
         hub, join = self.hub, lambda g: self.get(f'/netlink/lobby/duke/join?id={g}')[1]
-        hub.wait('10.0.1.5', 'duke')
-        gid = hub.tokens[hub.dial('10.0.1.5', '0')]['id']
+        hub.lobby.wait('10.0.1.5', 'duke')
+        gid = hub.state.calls.tokens[hub.matchmaker.dial('10.0.1.5', '0')]['id']
         self.assertIn('who waits for your call', join(gid))
-        self.assertTrue(hub.take('10.0.1.6', 'duke', gid))  # another caller picks Dial first
+        self.assertTrue(hub.lobby.take('10.0.1.6', 'duke', gid))  # another caller picks Dial first
         self.assertNotIn(gid, self.get('/netlink/lobby/duke/index.html')[1])
-        other = hub.create_game('10.0.1.8', 'duke')
-        self.assertTrue(hub.take('10.0.1.6', 'duke', other))
+        other = hub.lobby.create_game('10.0.1.8', 'duke')
+        self.assertTrue(hub.lobby.take('10.0.1.6', 'duke', other))
         self.assertIn(gid, self.get('/netlink/lobby/duke/index.html')[1])  # it holds one game at a time
-        self.assertTrue(hub.take('10.0.1.6', 'duke', gid))
+        self.assertTrue(hub.lobby.take('10.0.1.6', 'duke', gid))
         self.assertIn('another player took it', join(gid))
         code, page = self.get(f'/netlink/lobby/duke/dial?id={gid}')  # from the page opened before: no program
         self.assertIn('just took that game', page)
-        self.assertIsNone(hub.dial('127.0.0.1', gid))
-        self.assertTrue(hub.take('10.0.1.5', 'duke', gid))  # who opened it is never locked out
-        self.assertEqual(hub.tokens[hub.dial('10.0.1.6', '7')]['id'], gid)
-        self.assertFalse(hub.take('127.0.0.1', 'duke', gid))
-        hub.games[gid]['calls'].pop('10.0.1.6')
-        hub.games[gid]['held'] = ('10.0.1.6', time.time() - nz.HOLD - 1)  # it never dialed
+        self.assertIsNone(hub.matchmaker.dial('127.0.0.1', gid))
+        self.assertTrue(hub.lobby.take('10.0.1.5', 'duke', gid))  # who opened it is never locked out
+        self.assertEqual(hub.state.calls.tokens[hub.matchmaker.dial('10.0.1.6', '7')]['id'], gid)
+        self.assertFalse(hub.lobby.take('127.0.0.1', 'duke', gid))
+        hub.state.games.open[gid]['calls'].pop('10.0.1.6')
+        hub.state.games.open[gid]['held'] = ('10.0.1.6', time.time() - rules.HOLD - 1)  # it never dialed
         self.assertIn(f'dial?id={gid}', join(gid))
-        self.assertFalse(hub.take('127.0.0.1', 'daytona', gid))
-        self.assertFalse(hub.take('127.0.0.1', 'duke', 'x'))
+        self.assertFalse(hub.lobby.take('127.0.0.1', 'daytona', gid))
+        self.assertFalse(hub.lobby.take('127.0.0.1', 'duke', 'x'))
 
     def test_names(self):
         hub, lobby = self.hub, lambda q='index.html': self.get('/netlink/lobby/duke/' + q)[1]
-        hub.create_game('10.0.1.9', 'duke')
-        hub.wait('10.0.1.7', 'duke')
-        t = hub.dial('10.0.1.7', '0')
-        self.assertEqual(hub.visit('10.0.1.7', 'Bob'), '')  # a name given late reaches the open game
+        hub.lobby.create_game('10.0.1.9', 'duke')
+        hub.lobby.wait('10.0.1.7', 'duke')
+        t = hub.matchmaker.dial('10.0.1.7', '0')
+        self.assertEqual(hub.lobby.visit('10.0.1.7', 'duke', 'Bob'), '')  # a name given late reaches the open game
         page = lobby()
         self.assertIn('>Play Bob</A>: <B>waits now</B>', page)
         self.assertLess(page.index('Play Bob'), page.index('>Play a player</A>: not on the line yet'))
-        hub.tokens[t]['since'] -= 185
+        hub.state.calls.tokens[t]['since'] -= 185
         self.assertIn('<B>waits now for 3 min</B>', lobby())
-        hub.tokens[t].update(addr=('10.0.1.7', 1), at=time.time() - nz.HELLO_LOST - 1)  # hung up
+        hub.state.calls.tokens[t].update(addr=('10.0.1.7', 1), at=time.time() - rules.HELLO_LOST - 1)  # hung up
         self.assertIn('>Play Bob</A>: not on the line yet', lobby())
         self.assertIn('Another player has that name', lobby('name?n=bOB'))
         for bad in ('a%20b', '%3Cb%3E', 'x' * 17, '%C3%A9'):
             self.assertIn('Use 1 to 16 letters', lobby('name?n=' + bad))
-        self.assertNotIn('127.0.0.1', hub.names)
+        self.assertNotIn('127.0.0.1', hub.state.visitors.names)
         self.assertIn('VALUE="will_2"', lobby('name?n=will_2'))
         self.assertIn('VALUE="will_2"', lobby('name?n='))
-        gid = hub.create_game('127.0.0.1', 'duke')
-        self.assertEqual(hub.games[gid]['nick'], 'will_2')
-        hub.names['10.0.1.7'] = ('Bob', time.time() - nz.NAME_KEPT - 1)
+        gid = hub.lobby.create_game('127.0.0.1', 'duke')
+        self.assertEqual(hub.state.games.open[gid]['nick'], 'will_2')
+        hub.state.visitors.names['10.0.1.7'] = ('Bob', time.time() - rules.NAME_KEPT - 1)
         self.assertIn('VALUE="Bob"', lobby('name?n=Bob'))  # free again
 
     def callers(self):
         """Two Daytona callers matched by the zone: their addresses and TwoCallers."""
         a, b = ('1.1.1.1', 1000), ('2.2.2.2', 2000)
-        gid = self.hub.create_game(a[0], 'daytona')
-        self.hub.hello(self.hub.dial(a[0], gid), a)
-        self.hub.hello(self.hub.dial(b[0], gid), b)
-        return a, b, self.hub.two_callers(a)
+        gid = self.hub.lobby.create_game(a[0], 'daytona')
+        self.hub.matchmaker.hello(self.hub.matchmaker.dial(a[0], gid), a)
+        self.hub.matchmaker.hello(self.hub.matchmaker.dial(b[0], gid), b)
+        return a, b, self.hub.relays.two_callers(a)
 
     def test_only_two_daytona_callers_are_translated(self):
         a, b, two = self.callers()
         self.assertIsNotNone(two)
-        self.assertIs(two, self.hub.two_callers(b))
-        gid = self.hub.create_game(a[0], 'segarally')
-        self.hub.hello(self.hub.dial(a[0], gid), a)
-        self.hub.hello(self.hub.dial(b[0], gid), b)
-        self.assertEqual(self.hub.relay_to(a), b)
-        self.assertIsNone(self.hub.two_callers(a))
-        t = self.hub.dial(a[0], self.hub.create_game(a[0], 'daytona'))  # answered by a waiting player
-        self.hub.hello(t, a)
-        self.hub.hello(self.hub.answer(t, b[0]), b)
-        self.assertEqual(self.hub.relay_to(a), b)
-        self.assertIsNone(self.hub.two_callers(a))
+        self.assertIs(two, self.hub.relays.two_callers(b))
+        gid = self.hub.lobby.create_game(a[0], 'segarally')
+        self.hub.matchmaker.hello(self.hub.matchmaker.dial(a[0], gid), a)
+        self.hub.matchmaker.hello(self.hub.matchmaker.dial(b[0], gid), b)
+        self.assertEqual(self.hub.relays.relay_to(a), b)
+        self.assertIsNone(self.hub.relays.two_callers(a))
+        t = self.hub.matchmaker.dial(a[0], self.hub.lobby.create_game(a[0], 'daytona'))  # answered by a waiting player
+        self.hub.matchmaker.hello(t, a)
+        self.hub.matchmaker.hello(self.hub.matchmaker.answer(t, b[0]), b)
+        self.assertEqual(self.hub.relays.relay_to(a), b)
+        self.assertIsNone(self.hub.relays.two_callers(a))
 
     def test_two_callers(self):
         a, b, two = self.callers()
@@ -514,34 +586,34 @@ class Zone(unittest.TestCase):
 
         def say(who, data):
             """Modem bytes from one player; got collects what each receives."""
-            out = two.feed(who, data + nz.DATA + str(sent[who]).encode())
+            out = two.feed(who, data + twocallers.DATA + str(sent[who]).encode())
             sent[who] += 1
             for to, d in out:
-                pay, _, n = d.split(nz.PACKET)[0].rpartition(nz.DATA)
+                pay, _, n = d.split(twocallers.PACKET)[0].rpartition(twocallers.DATA)
                 if int(n) == heard[to]:
                     heard[to] += 1
                     got[to] += pay
 
         def frames(who):
-            f = [nz.unstuff(x) for x in got[who].split(b'\x7e') if x]
+            f = [ppp.unstuff(x) for x in got[who].split(b'\x7e') if x]
             got[who] = b''
             for x in f:
-                self.assertEqual(nz.fcs16(x), 0xf0b8)
+                self.assertEqual(ppp.fcs16(x), 0xf0b8)
             return [x[:-2] for x in f]
 
         def tcp(port, seq, ack, flags, data=b''):
-            p = bytearray(nz.ip_packet(3000, seq, ack, flags, data))
-            p[12:16], p[16:20], p[20:22] = nz.CALLER, nz.WAITER, struct.pack('>H', port)
-            return nz.stuff(b'\x21' + p)
+            p = bytearray(ppp.ip_packet(3000, seq, ack, flags, data))
+            p[12:16], p[16:20], p[20:22] = ppp.CALLER, ppp.WAITER, struct.pack('>H', port)
+            return ppp.stuff(b'\x21' + p)
 
         # each asks for the caller's address; the other must hear the waiter's, and its answer come back right
-        say(a, nz.stuff(b'\x80\x21\x01\x01\x00\x0a\x03\x06' + nz.CALLER))
-        self.assertEqual(frames(b), [b'\x80\x21\x01\x01\x00\x0a\x03\x06' + nz.WAITER])
-        say(b, nz.stuff(b'\x80\x21\x02\x01\x00\x0a\x03\x06' + nz.WAITER))
-        self.assertEqual(frames(a), [b'\x80\x21\x02\x01\x00\x0a\x03\x06' + nz.CALLER])
+        say(a, ppp.stuff(b'\x80\x21\x01\x01\x00\x0a\x03\x06' + ppp.CALLER))
+        self.assertEqual(frames(b), [b'\x80\x21\x01\x01\x00\x0a\x03\x06' + ppp.WAITER])
+        say(b, ppp.stuff(b'\x80\x21\x02\x01\x00\x0a\x03\x06' + ppp.WAITER))
+        self.assertEqual(frames(a), [b'\x80\x21\x02\x01\x00\x0a\x03\x06' + ppp.CALLER])
 
         # the first connection, as recorded from a caller; the answer is what a real waiting game sent
-        w = nz.words
+        w = ppp.words
         fields = [w(0x50, 0xffffffff)[:4], b'\xff' * 8 + w(200) + bytes(64), b"I'm a new player!\0\0\0", b'\0\xad\xbe\xef',
                   w(0x4b8), w(0x12345678), b'', b'', b'']
         blob = w(4, 1) + b''.join(w(len(f)) + f for f in fields)
@@ -555,7 +627,7 @@ class Zone(unittest.TestCase):
             say(who, tcp(1024, 5000, 0, 2))
             p = frames(who)[0][1:]
             self.assertEqual(struct.unpack('>HHIIB', p[20:33]) + (p[33],), (3000, 1024, 1000, 5001, 0x50, 0x12))
-            self.assertEqual((nz.csum(p[:20]), p[12:16]), (0, nz.WAITER))
+            self.assertEqual((ppp.csum(p[:20]), p[12:16]), (0, ppp.WAITER))
             say(who, tcp(1024, 5001, 1001, 0x10))
         for k in range(0, len(stream), 32):
             for who in (a, b):
@@ -592,16 +664,16 @@ class Zone(unittest.TestCase):
         for _ in range(300):
             a, b, two = self.callers()
             for n in range(12):
-                p = bytearray(nz.ip_packet(1024, 5, 5, r.choice((2, 16, 17, 24)), bytes(r.randrange(40))))
+                p = bytearray(ppp.ip_packet(1024, 5, 5, r.choice((2, 16, 17, 24)), bytes(r.randrange(40))))
                 p[20:24] = p[22:24] + p[20:22]
                 for _ in range(r.randrange(4)):
                     p[r.randrange(len(p))] = r.choice((0, 1, 2, 0x45, 0x50, 0xff))
                 p = r.choice((b'\x21', b'\x80\x21', b'\xff\x03\x00\x21')) + p
-                d = nz.stuff(p[:r.choice((len(p), r.randrange(len(p) + 1)))])
-                two.feed(r.choice((a, b)), d + nz.DATA + r.choice((str(n), '999999999', '', 'x')).encode())
+                d = ppp.stuff(p[:r.choice((len(p), r.randrange(len(p) + 1)))])
+                two.feed(r.choice((a, b)), d + twocallers.DATA + r.choice((str(n), '999999999', '', 'x')).encode())
         a, b, two = self.callers()
-        d = b'\x7e'.join([nz.stuff(b'\xc0\x21')[1:-1]] * 200) + b'\x7e'
-        self.assertLess(sum(len(x) for _, x in two.feed(a, d + nz.DATA + b'0')), 20 * len(d))  # no packet flood
+        d = b'\x7e'.join([ppp.stuff(b'\xc0\x21')[1:-1]] * 200) + b'\x7e'
+        self.assertLess(sum(len(x) for _, x in two.feed(a, d + twocallers.DATA + b'0')), 20 * len(d))  # no packet flood
 
     def test_ring_stops_when_the_caller_hangs_up(self):
         srv, _, _, hello, _ = self.ring_setup()
@@ -610,48 +682,48 @@ class Zone(unittest.TestCase):
         with c:
             c.settimeout(3)
             self.assertEqual(c.recv(16), b'readyip')
-            for t in self.hub.tokens.values():
-                t['at'] -= nz.HELLO_LOST + 1  # quiet since
+            for t in self.hub.state.calls.tokens.values():
+                t['at'] -= rules.HELLO_LOST + 1  # quiet since
             self.assertEqual(c.recv(16), b'')  # hung up
-        self.assertFalse(self.hub.pairs)
-        self.hub.chatted = {'10.0.0.2': ('#daytona', 'bob', time.time()), '127.0.0.1': ('#rally', 'x', time.time())}
-        self.assertEqual(self.hub.to_ring(self.hub.dial('10.0.0.2', '9839')), [])  # another room: not rung
+        self.assertFalse(self.hub.state.relays.pairs)
+        self.hub.state.visitors.chatted = {'10.0.0.2': ('#daytona', 'bob', time.time()), '127.0.0.1': ('#rally', 'x', time.time())}
+        self.assertEqual(self.hub.matchmaker.to_ring(self.hub.matchmaker.dial('10.0.0.2', '9839')), [])  # another room: not rung
 
     def test_two_players_behind_one_address(self):
-        gid = self.hub.create_game('10.0.0.7', 'daytona')
-        t1, t2 = self.hub.dial('10.0.0.7', gid), self.hub.dial('10.0.0.7', gid)
+        gid = self.hub.lobby.create_game('10.0.0.7', 'daytona')
+        t1, t2 = self.hub.matchmaker.dial('10.0.0.7', gid), self.hub.matchmaker.dial('10.0.0.7', gid)
         a1, a2 = ('10.0.0.7', 1), ('10.0.0.7', 2)
-        self.assertIsNone(self.hub.hello(t1, a1))
+        self.assertIsNone(self.hub.matchmaker.hello(t1, a1))
         time.sleep(0.01)
-        self.assertIsNone(self.hub.hello(t2, a2))  # t1 may be the call this one redials...
+        self.assertIsNone(self.hub.matchmaker.hello(t2, a2))  # t1 may be the call this one redials...
         time.sleep(0.01)
-        self.assertEqual(self.hub.hello(t1, a1), a2)  # ...but it is still there
-        self.assertEqual(self.hub.hello(t2, a2), a1)
+        self.assertEqual(self.hub.matchmaker.hello(t1, a1), a2)  # ...but it is still there
+        self.assertEqual(self.hub.matchmaker.hello(t2, a2), a1)
         # a real redial: the first call is never heard again, and doesn't play against the second
-        gid = self.hub.create_game('10.0.0.8', 'daytona')
-        old, new = self.hub.dial('10.0.0.8', gid), self.hub.dial('10.0.0.8', gid)
-        self.hub.hello(old, ('10.0.0.8', 1))
+        gid = self.hub.lobby.create_game('10.0.0.8', 'daytona')
+        old, new = self.hub.matchmaker.dial('10.0.0.8', gid), self.hub.matchmaker.dial('10.0.0.8', gid)
+        self.hub.matchmaker.hello(old, ('10.0.0.8', 1))
         for _ in range(3):
             time.sleep(0.01)
-            self.assertIsNone(self.hub.hello(new, ('10.0.0.8', 2)))
+            self.assertIsNone(self.hub.matchmaker.hello(new, ('10.0.0.8', 2)))
         # an opponent gets the live call; one gone quiet is no opponent
-        self.assertEqual(self.hub.hello(self.hub.dial('10.0.0.9', gid), ('10.0.0.9', 1)), ('10.0.0.8', 2))
-        gid = self.hub.create_game('10.0.0.8', 'daytona')
-        gone = self.hub.dial('10.0.0.8', gid)
-        self.hub.hello(gone, ('10.0.0.8', 3))
-        self.hub.tokens[gone]['at'] -= nz.HELLO_LOST + 1
-        self.assertIsNone(self.hub.hello(self.hub.dial('10.0.0.9', gid), ('10.0.0.9', 2)))
+        self.assertEqual(self.hub.matchmaker.hello(self.hub.matchmaker.dial('10.0.0.9', gid), ('10.0.0.9', 1)), ('10.0.0.8', 2))
+        gid = self.hub.lobby.create_game('10.0.0.8', 'daytona')
+        gone = self.hub.matchmaker.dial('10.0.0.8', gid)
+        self.hub.matchmaker.hello(gone, ('10.0.0.8', 3))
+        self.hub.state.calls.tokens[gone]['at'] -= rules.HELLO_LOST + 1
+        self.assertIsNone(self.hub.matchmaker.hello(self.hub.matchmaker.dial('10.0.0.9', gid), ('10.0.0.9', 2)))
 
     def test_open_games_are_limited(self):
-        ids = [self.hub.create_game('10.0.0.7', 'daytona') for _ in range(nz.GAMES_PER_IP + 1)]
-        self.assertEqual([i for i, *_ in self.hub.open_games('daytona')], ids[1:])  # the oldest made room
+        ids = [self.hub.lobby.create_game('10.0.0.7', 'daytona') for _ in range(rules.GAMES_PER_IP + 1)]
+        self.assertEqual([i for i, *_ in self.hub.lobby.open_games('daytona')], ids[1:])  # the oldest made room
         for i in ids[1:]:
-            self.hub.dial('10.0.0.7', i)
-        self.assertIsNone(self.hub.create_game('10.0.0.7', 'daytona'))  # never one that was dialed
+            self.hub.matchmaker.dial('10.0.0.7', i)
+        self.assertIsNone(self.hub.lobby.create_game('10.0.0.7', 'daytona'))  # never one that was dialed
         n = 0
-        while self.hub.create_game(f'10.1.0.{n}', 'daytona'):
+        while self.hub.lobby.create_game(f'10.1.0.{n}', 'daytona'):
             n += 1
-        self.assertEqual(len(self.hub.games), nz.MAX_GAMES)
+        self.assertEqual(len(self.hub.state.games.open), rules.MAX_GAMES)
         self.assertIn('Too many open games', self.get('/netlink/lobby/daytona/create')[1])
 
     def test_relay_survives_a_failed_send(self):
@@ -662,19 +734,47 @@ class Zone(unittest.TestCase):
             u.settimeout(2)
             self.socks.append(u)
         call = {'id': '1', 'game': 'x', 'at': 0, 'bytes': {a.getsockname(): 0}}
-        self.hub.pairs[a.getsockname()] = [('127.0.0.1', 0), time.time(), call]  # port 0: sendto fails
+        self.hub.state.relays.pairs[a.getsockname()] = [('127.0.0.1', 0), time.time(), call]  # port 0: sendto fails
         a.sendto(b'x', relay)
         time.sleep(0.1)
-        self.hub.pairs[a.getsockname()] = [b.getsockname(), time.time(), call]
+        self.hub.state.relays.pairs[a.getsockname()] = [b.getsockname(), time.time(), call]
         a.sendto(b'y', relay)
         self.assertEqual(b.recv(64), b'y')
 
+    def test_relay_survives_a_bug(self):
+        """An error in one player's datagram ends that call, not everybody's."""
+        relay = self.relay.getsockname()
+        with unittest.mock.patch.object(self.hub.matchmaker, 'hello', side_effect=KeyError('x')), \
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+            u.sendto(b'HELLO x', relay)
+            time.sleep(0.2)
+        self.assertIn('KeyError, call ended', self.out.getvalue())
+        a, b = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+        self.socks += [a, b]
+        for u, ip in ((a, '10.0.0.2'), (b, '10.0.0.3')):
+            u.settimeout(2)
+            u.sendto(b'HELLO ' + self.hub.matchmaker.dial(ip, '00081').encode(), relay)
+            time.sleep(0.1)
+        self.assertEqual(b.recv(64), b'MATCH CALL')
+
+    def test_old_visitors_are_forgotten(self):
+        self.hub.lobby.visit('10.0.0.8', 'duke')
+        self.assertEqual(self.hub.lobby.room_of('10.0.0.8'), '#duke')
+        self.hub.state.visitors.last_game['10.0.0.8'] = ('duke', time.time() - rules.NAME_KEPT - 1)
+        self.hub.lobby.visit('10.0.0.9', 'duke')
+        self.assertNotIn('10.0.0.8', self.hub.state.visitors.last_game)
+
+    def test_dial_program(self):
+        self.assertEqual(len(programs.DIAL_PROGRAM), len(programs.WAIT_PROGRAM))
+        with self.assertRaises(ValueError):
+            programs.dial_program(b'another build')
+
     def test_silent_web_clients(self):
         self.web.RequestHandlerClass.timeout = 1
-        silent = [socket.create_connection(self.web.server_address) for _ in range(nz.WEB_PER_IP + 5)]
+        silent = [socket.create_connection(self.web.server_address) for _ in range(web.WEB_PER_IP + 5)]
         self.socks += silent
         time.sleep(0.2)
-        self.assertEqual(sum(self.web.busy.values()), nz.WEB_PER_IP)
+        self.assertEqual(sum(self.web.busy.values()), web.WEB_PER_IP)
         time.sleep(1.3)
         self.assertFalse(self.web.busy)
         self.assertEqual(self.get('/')[0], 200)
@@ -682,13 +782,13 @@ class Zone(unittest.TestCase):
     def test_chat_limits(self):
         a, _ = self.login('alice')
         b, _ = self.login('bob')
-        a.sendall(b'JOIN ' + b','.join(b'#r%d' % i for i in range(nz.MAX_ROOMS + 3)) + b'\r\n')
+        a.sendall(b'JOIN ' + b','.join(b'#r%d' % i for i in range(irc.MAX_ROOMS + 3)) + b'\r\n')
         self.assertEqual(self.read(a).count(' 405 alice #r'), 3)
         a.sendall(b'PRIVMSG bob,BOB,bob,bob :once\r\n')
         self.assertLessEqual(self.read(b).count(':once'), 2)
         a.sendall(b'PRIVMSG bob :flood\r\n' * 100)
         time.sleep(1)
-        self.assertLess(self.read(b).count(':flood'), nz.BURST + 5)
+        self.assertLess(self.read(b).count(':flood'), irc.BURST + 5)
 
     def test_no_line_injection(self):
         a, _ = self.login('alice')
@@ -702,19 +802,19 @@ class Zone(unittest.TestCase):
         carol, _ = self.login('carol')
         carol.sendall(b'JOIN #daytona\r\n')
         self.read(carol)
-        alice = self.hub.nicks['alice']
+        alice = self.hub.chat.nicks['alice']
         start = time.time()
-        while 'alice' in self.hub.nicks and time.time() - start < 10:  # she reads nothing
+        while 'alice' in self.hub.chat.nicks and time.time() - start < 10:  # she reads nothing
             alice.send('x' * 500)
-        self.assertNotIn('alice', self.hub.nicks)
+        self.assertNotIn('alice', self.hub.chat.nicks)
         self.assertLess(time.time() - start, 5)
         self.assertIn(':alice!alice@netlink QUIT', self.read(carol))
         self.socks[1].sendall(b'PRIVMSG #daytona :still here\r\n')
         self.assertIn(':still here', self.read(carol))
 
     def test_long_reply_to_a_slow_reader(self):
-        for i in range(3 * nz.OUT_LINES):
-            self.hub.rooms[f'#r{i}'] = {'name': f'#r{i}', 'members': set(), 'topic': 'x' * 400}
+        for i in range(3 * irc.OUT_LINES):
+            self.hub.chat.rooms[f'#r{i}'] = {'name': f'#r{i}', 'members': set(), 'topic': 'x' * 400}
         a, _ = self.login('alice')
         a.sendall(b'LIST\r\n')
         time.sleep(1)
@@ -722,7 +822,7 @@ class Zone(unittest.TestCase):
         a.settimeout(3)
         while b':End of /LIST' not in got:
             got += a.recv(65536)
-        self.assertEqual(got.count(b' 322 alice #r'), 3 * nz.OUT_LINES)  # waited for, not dropped
+        self.assertEqual(got.count(b' 322 alice #r'), 3 * irc.OUT_LINES)  # waited for, not dropped
 
     def test_login_list_join_chat(self):
         a, ra = self.login('alice')
@@ -786,7 +886,7 @@ class Zone(unittest.TestCase):
         self.read(c)
         a.sendall(b'PRIVMSG   :hi\r\n')  # what the browser sends: no room name
         self.assertIn(':alice!alice@netlink PRIVMSG #rally :hi', self.read(c))
-        self.hub.last_game.clear()
+        self.hub.state.visitors.last_game.clear()
         b, _ = self.login('bob')
         b.sendall(b'JOIN (null)\r\n')
         self.assertIn(':bob!bob@netlink JOIN #daytona', self.read(b))
@@ -822,7 +922,7 @@ class Zone(unittest.TestCase):
 
     def control(self, path, method='GET', password='', server_password='', host=None, **headers):
         if not hasattr(self, 'ctl'):
-            self.ctl = nz.start_control('127.0.0.1', 0, self.hub, self.web, {'Chat': 'TCP 1'}, server_password)
+            self.ctl = control.start_control('127.0.0.1', 0, self.hub, self.web, {'Chat': 'TCP 1'}, server_password)
             self.addCleanup(self.ctl.server_close)
             self.addCleanup(self.ctl.shutdown)
         port = self.ctl.server_address[1]
@@ -845,9 +945,9 @@ class Zone(unittest.TestCase):
         bob, _ = self.login('bob')
         bob.sendall(b'JOIN #daytona\r\n')
         self.read(bob)
-        gid = self.hub.create_game('1.1.1.1', 'daytona')
-        ta = self.hub.dial('1.1.1.1', gid)
-        self.hub.hello(ta, ('1.1.1.1', 1000))
+        gid = self.hub.lobby.create_game('1.1.1.1', 'daytona')
+        ta = self.hub.matchmaker.dial('1.1.1.1', gid)
+        self.hub.matchmaker.hello(ta, ('1.1.1.1', 1000))
         s = self.status()
         self.assertEqual([(c['nick'], c['rooms']) for c in s['chat']], [('bob', ['#daytona'])])
         self.assertEqual([(g['id'], g['dialed']) for g in s['games']],
@@ -856,35 +956,35 @@ class Zone(unittest.TestCase):
         self.assertNotIn('secret-pw', json.dumps(s))
         self.assertNotIn(ta, json.dumps(s))  # a token lets anyone take the player's place
 
-        self.hub.hello(self.hub.dial('2.2.2.2', gid), ('2.2.2.2', 2000))
-        self.assertEqual(self.hub.relay_to(('1.1.1.1', 1000), 70), ('2.2.2.2', 2000))
+        self.hub.matchmaker.hello(self.hub.matchmaker.dial('2.2.2.2', gid), ('2.2.2.2', 2000))
+        self.assertEqual(self.hub.relays.relay_to(('1.1.1.1', 1000), 70), ('2.2.2.2', 2000))
         s = self.status()
         self.assertEqual(s['games'], [])
         self.assertEqual(s['calls'][0]['game'], 'daytona')
         self.assertEqual({p['addr']: p['bytes'] for p in s['calls'][0]['sides']}, {'1.1.1.1:1000': 70, '2.2.2.2:2000': 0})
         self.assertEqual(self.control('/end?id=2.2.2.2:2000', 'POST', **go)[0], 200)
-        self.assertIsNone(self.hub.relay_to(('1.1.1.1', 1000), 70))
+        self.assertIsNone(self.hub.relays.relay_to(('1.1.1.1', 1000), 70))
         self.assertEqual(self.control('/end?id=2.2.2.2:2000', 'POST', **go)[0], 404)
 
-        gid = self.hub.create_game('1.1.1.1', 'daytona')
-        token = self.hub.dial('1.1.1.1', gid)
+        gid = self.hub.lobby.create_game('1.1.1.1', 'daytona')
+        token = self.hub.matchmaker.dial('1.1.1.1', gid)
         self.assertEqual(self.control(f'/close?id={gid}', 'POST', **go)[0], 200)
-        self.assertIsNone(self.hub.dial('3.3.3.3', gid))
-        self.assertIsNone(self.hub.hello(token, ('1.1.1.1', 1000)))
+        self.assertIsNone(self.hub.matchmaker.dial('3.3.3.3', gid))
+        self.assertIsNone(self.hub.matchmaker.hello(token, ('1.1.1.1', 1000)))
 
         self.assertEqual(self.control('/kick?id=' + s['chat'][0]['peer'], 'POST', **go)[0], 200)
         time.sleep(0.3)
         self.assertEqual(self.status()['chat'], [])
 
     def test_control_is_private(self):
-        gid = self.hub.create_game('1.1.1.1', 'daytona')
+        gid = self.hub.lobby.create_game('1.1.1.1', 'daytona')
         self.assertEqual(self.control('/')[0], 200)
         self.assertEqual(self.control('/status', host='evil.example:8090')[0], 403)  # DNS rebinding
         self.assertEqual(self.control(f'/close?id={gid}', 'POST')[0], 403)  # another site's form
         self.assertEqual(len(self.status()['games']), 1)
         self.assertEqual(self.get('/status')[0], 404)  # not on the public port
         with self.assertRaises(ValueError):
-            nz.start_control('0.0.0.0', 0, self.hub, self.web, {})
+            control.start_control('0.0.0.0', 0, self.hub, self.web, {})
 
     def test_control_password(self):
         self.assertEqual(self.control('/status', server_password='pa:ss')[0], 401)

@@ -19,12 +19,18 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DATA_SPLIT, PACKET_SPLIT = b'<dataSplit>', b'<packetSplit>'
-PAYLOAD = 128  # bytes per chunk, as the bridge: keeps a 5-chunk packet under netlink.py's 1024-byte reads
+## Between a chunk's bytes and its number.
+DATA_SPLIT = b'<dataSplit>'
+## Between the chunks of a datagram.
+PACKET_SPLIT = b'<packetSplit>'
+## Bytes per chunk, as the bridge: keeps a 5-chunk packet under netlink.py's 1024-byte reads.
+PAYLOAD = 128
+## TCP port of a waiting player.
 GAME_PORT = 65432
 
 
 def log(msg):
+    """Prints msg with the time."""
     print(time.strftime('%H:%M:%S'), 'emulator_modem:', msg, flush=True)
 
 
@@ -32,9 +38,14 @@ class Packer:
     """netlink.py's sender: each packet repeats the 4 chunks before it, newest first, so a lost one is replayed."""
 
     def __init__(self):
-        self.msgs, self.seq = [], 0
+        """Nothing sent yet."""
+        ## the last chunks, newest first
+        self.msgs = []
+        ## the next one's number
+        self.seq = 0
 
     def pack(self, data):
+        """The datagram for the next chunk, data."""
         self.msgs.insert(0, data + DATA_SPLIT + str(self.seq).encode())
         self.seq += 1
         del self.msgs[5:]
@@ -106,16 +117,19 @@ def call_opponent(modem, host):
     return None
 
 
-TRACE = None  # --trace: a file getting every byte of a race
+## --trace: a file getting every byte of a race.
+TRACE = None
 
 
 def trace(what, data=b''):
+    """Notes what happened, and its bytes, if there is a --trace file."""
     if TRACE:
         TRACE.write(f'{time.time():.3f} {what} {data.hex(" ")}\n')
         TRACE.flush()
 
 
 def game_socket(port=0):
+    """A UDP socket for a game's datagrams."""
     u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     u.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, 184)  # DSCP EF, like netlink.py
     u.bind(('', port))
@@ -227,6 +241,7 @@ def ask_zone(zone, player, number):
 
 
 def serve(modem, a):
+    """Handles one call; a: the options."""
     number = read_dial(modem)
     log(f'call to {number!r}')
     answer = (ask_zone(a.zone, a.peer, number) or '').split() if number is not None else []  # '': empty box
@@ -242,6 +257,7 @@ def serve(modem, a):
 
 
 def main():
+    """Waits for calls, one at a time."""
     global TRACE
     p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     p.add_argument('--port', type=int, default=2323, help="the emulator's modem port")

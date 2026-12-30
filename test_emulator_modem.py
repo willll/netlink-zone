@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 
 import emulator_modem as em
-import netlink_zone as nz
+from zone import server
 
 
 class Packets(unittest.TestCase):
@@ -55,12 +55,12 @@ class Race(unittest.TestCase):
 class Relayed(unittest.TestCase):
     def test_two_emulators_dial_one_game(self):
         """Both players dial the game ID; the zone pairs them and relays the bytes. Others are internet calls."""
-        hub = nz.Hub(['#daytona'])
+        hub = server.Hub(['#daytona'])
         with redirect_stdout(io.StringIO()):
-            web, irc, relay = nz.start('127.0.0.1', 0, 0, hub, host='127.0.0.1', relay_port=0)
+            web, irc, relay = server.start('127.0.0.1', 0, 0, hub, host='127.0.0.1', relay_port=0)
         try:
-            gid = hub.create_game('10.0.0.7', 'daytona')
-            hub.expect('192.168.168.3', gid)  # player 2 opened the game page: dials with an empty box
+            gid = hub.lobby.create_game('10.0.0.7', 'daytona')
+            hub.lobby.expect('192.168.168.3', gid)  # player 2 opened the game page: dials with an empty box
             zone = f'http://127.0.0.1:{web.server_address[1]}'
             emus = []
             for player, number in (('192.168.168.2', gid), ('192.168.168.3', '')):
