@@ -12,7 +12,8 @@ saturn_wait.c). The caller's modem side (the bridge for a Saturn,
 emulator_modem.py for an emulator) asks GET /netlink/dial?number=<what was dialed> what the call is:
 "relay <UDP port> <token>" for a game, with " ring" behind it if this side waits (its bridge sends the
 Saturn RING at MATCH), or 404 for an ordinary call. It then sends "HELLO <token>" to the relay
-port; once both players are there the relay answers "MATCH" and forwards every datagram to the other side. Two Daytona
+port; once both players are there the relay answers "MATCH" (with " CALL" to the player
+who must be the caller, for a disc that dials 000xx) and forwards every datagram to the other side. Two Daytona
 callers are joined too, as an experiment: the zone plays the waiting side for each until the race program starts
 (TwoCallers), but both are then player 1 and don't share a race.
 Players never reach each other directly.
@@ -45,6 +46,7 @@ GAME = re.compile(r'[a-z0-9_-]{1,16}')  # lobby path: /netlink/lobby/<game>/
 NICK = re.compile(r'[A-Za-z\[\]\\`_^{|}][A-Za-z0-9\[\]\\`_^{|}-]{0,15}')
 ROOM = re.compile(r'[#&][^\x00\x07\r\n ,:]{1,31}')
 CODE = re.compile(r'#(\d)(\d\d)#', re.A)  # what discs patched by the DreamPi community dial: role, game
+AUTO = re.compile(r'000\d\d', re.A)  # what discs patched to take any name dial: the zone tells who waits and who calls
 NAME = re.compile(r'[A-Za-z0-9_-]{1,16}')  # what a player may be called in the lobby
 MAX_LINE = 512  # RFC 1459, CR LF included
 GAME_OPEN = 600  # seconds an opened game waits for both players to dial its ID
@@ -329,6 +331,8 @@ class Hub:
         meets a caller of #nxx#, n not 0 (discs patched by the DreamPi community; xx: the game). The same player
         dialing again is the game redialing, or a second player behind the same address: hello() tells them apart."""
         now, members = time.time(), ()
+        if AUTO.fullmatch(number):
+            return self._auto_call(player, number, now)
         with self.lock:
             self._prune(now)
             phone = number.isdigit() and len(number) >= 7
@@ -362,9 +366,24 @@ class Hub:
                        if waits else f'{g["nick"]} is dialing: leave the chat with Wait to play (game {number})')
         return token
 
+    def _auto_call(self, player, number, now):
+        """The token of a call to 000xx (xx: the game). Every caller waits on the line for the ring, until
+        hello() pairs two of them, who waits longest first; the one who came last is told to be the caller."""
+        with self.lock:
+            self._prune(now)
+            for t in [t for t, c in self.tokens.items() if c['player'] == player and AUTO.fullmatch(c['id'])][:-3]:
+                del self.tokens[t]
+            token = secrets.token_hex(8)
+            self.tokens[token] = {'id': number, 'player': player, 'at': now, 'addr': None, 'since': now, 'waits': True}
+        return token
+
     def waits(self, token):
         with self.lock:
             return self.tokens.get(token, {}).get('waits', False)
+
+    def is_caller(self, addr):
+        with self.lock:
+            return addr in self.pairs and self.pairs[addr][2].get('caller') == addr
 
     def hello(self, token, addr):
         """A HELLO on the relay: returns the opponent's address once both sides of the game are there."""
@@ -384,11 +403,15 @@ class Hub:
             live = [o for t, o in self.tokens.items() if t != token and o['id'] == c['id'] and o['addr'] and
                     o['addr'] != addr and now - o['at'] <= HELLO_LOST and
                     (o['player'] != c['player'] or o['at'] >= c['since'])]
-            other = max(live, key=lambda o: o['at'], default=None)
+            auto = AUTO.fullmatch(c['id'])
+            other = min(live, key=lambda o: o['since'], default=None) if auto else max(live, key=lambda o: o['at'], default=None)
             if not other:
                 return None
-            call = {'id': c['id'], 'game': self.games.get(c['id'], {}).get('game', '?'), 'at': now,
+            game = 'code-' + c['id'][3:] if auto else self.games.get(c['id'], {}).get('game', '?')
+            call = {'id': c['id'], 'game': game, 'at': now,
                     'bytes': {addr: 0, other['addr']: 0}}
+            if auto:
+                call['caller'] = addr
             if call['game'] == TWO_CALLERS_GAME and not (c.get('waits') or other.get('waits')):
                 call['two'] = TwoCallers(addr, other['addr'])
             p, q = c['player'], other['player']
@@ -398,7 +421,7 @@ class Hub:
                     self.chatted[one] = ('#' + call['game'], self.nick_of(one), now)
             self.pairs[addr] = [other['addr'], now, call]
             self.pairs[other['addr']] = [addr, now, call]
-            for t in [t for t, o in self.tokens.items() if o['id'] == c['id']]:
+            for t in [t for t, o in self.tokens.items() if (o is c or o is other if auto else o['id'] == c['id'])]:
                 self.pending.pop(self.tokens.pop(t)['player'], None)
             self.games.pop(c['id'], None)  # matched: the ID is used up
             log(f'RELAY game {c["id"]}: {addr[0]}:{addr[1]} <-> {other["addr"][0]}:{other["addr"][1]}')
@@ -1522,7 +1545,7 @@ def relay(sock, hub):
             if data.startswith(b'HELLO '):
                 token = data[6:].decode('ascii', 'replace').strip()
                 if hub.hello(token, addr):
-                    sock.sendto(b'MATCH', addr)
+                    sock.sendto(b'MATCH CALL' if hub.is_caller(addr) else b'MATCH', addr)
                 else:
                     for host in hub.to_ring(token):
                         threading.Thread(target=ring, args=(hub, token, host, ('127.0.0.1', sock.getsockname()[1])),

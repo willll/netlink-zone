@@ -105,6 +105,14 @@ The zone joins a call to `#0xx#` with one to `#nxx#` for the same game `xx`, who
 most. Players of the DreamPi matching service are not on the zone, nor the other way round. US discs patched the same way
 work too. Checked only by the automated tests: no such disc has been tried.
 
+A disc can also be patched to take any player name, on the Japanese and the US modem alike. Then every player does the
+same: choose a name, pick challenge. The disc calls `000xx`, and stays on the line until the zone has an opponent for the
+same game `xx`; the zone tells one bridge to ring (`RING`) and the other to make its player the caller (`DIAL`), so the
+players need not agree on anything. Any number can wait at once, and are paired in the order they came. The bridge must
+know `DIAL` (ESP-SaturnModem-bridge of the same date or later). In Puzzle Bobble 3, two real Saturns, one with a Japanese
+modem and one with a US modem, played this way without losing data, and were paired again when they dialed a second time.
+Virtua Fighter Remix was played between two emulators only.
+
 Not built yet: original discs, without a patch. US discs already work that way, as the lobby page sends the console a
 program, but a SegaNet game has no browser to open a page. The bridge does answer its first call, so the zone could act as
 Sega's matching server and tell one console to wait and the other to call, or send a patch during that call if the game

@@ -381,6 +381,43 @@ class Zone(unittest.TestCase):
         for bad in ('#12#', '#1234#', '#1*2*3*4#', '#١١١#'):
             self.assertIsNone(hub.dial('10.0.3.9', bad))
 
+    def test_discs_that_take_any_name(self):
+        """000xx: everybody dials the same; the zone pairs any number of players and tells one of each pair to call."""
+        hub, port, relay = self.hub, [100], ('127.0.0.1', self.relay.getsockname()[1])
+
+        def call(ip, number='00081'):
+            code, body = self.get(f'/netlink/dial?number={number}&ip={ip}')
+            self.assertTrue(code == 200 and body.split(' ', 3)[3] == 'ring', body)
+            port[0] += 1
+            return body.split()[2], (ip, port[0])
+
+        a, gone, c, other = call('10.0.4.1'), call('10.0.4.2'), call('10.0.4.4'), call('10.0.4.3', '00082')
+        self.assertIsNone(hub.hello(*a))
+        self.assertIsNone(hub.hello(*other))  # another game
+        self.assertEqual(hub.hello(*c), a[1])  # the one in between never came: no matter
+        self.assertEqual((hub.hello(*a), hub.is_caller(a[1]), hub.is_caller(c[1])), (c[1], False, True))
+        waiting = [call(f'10.0.4.{n}') for n in (5, 6)]
+        for n, w in enumerate(waiting):
+            self.assertEqual(hub.hello(*w), waiting[0][1] if n else None)
+        d, e, f = call('10.0.4.7'), call('10.0.4.7'), call('10.0.4.7')  # Saturns behind one address, or one that redials
+        self.assertIsNone(hub.hello(*d))
+        self.assertIsNone(hub.hello(*e))
+        self.assertEqual(hub.hello(*d), e[1])
+        self.assertIsNone(hub.hello(*f))
+        for _ in range(9):
+            call('10.0.4.8')
+        self.assertEqual(sum(t['player'] == '10.0.4.8' for t in hub.tokens.values()), 4)
+        self.assertEqual((hub.games, hub.rivals, hub.chatted), ({}, {}, {}))
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u1, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u2:
+            u1.settimeout(3), u2.settimeout(3)
+            t1, t2 = call('127.0.0.1', '00083')[0].encode(), call('10.0.4.9', '00083')[0].encode()
+            u1.sendto(b'HELLO ' + t1, relay)
+            time.sleep(.2)
+            u2.sendto(b'HELLO ' + t2, relay)
+            self.assertEqual(u2.recv(64), b'MATCH CALL')
+            u1.sendto(b'HELLO ' + t1, relay)
+            self.assertEqual(u1.recv(64), b'MATCH')
+
     def test_choose_an_opponent(self):
         """The Dial link of a game's page calls that game, not the first one waiting."""
         for n in '56':
