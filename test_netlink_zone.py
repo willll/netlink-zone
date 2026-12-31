@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 
-from zone import control, irc, ppp, programs, rules, server, twocallers, web
+from zone import control, doom, irc, ppp, programs, rules, server, twocallers, web
 from zone import relay as zone_relay
 
 SATURN_UA = 'Mozilla/2.0 (compatible; PlanetWeb/1.114 Rally; SEGA Saturn; TV; 640,480)'
@@ -419,6 +419,87 @@ class Zone(unittest.TestCase):
             self.assertEqual(u2.recv(64), b'MATCH CALL')
             u1.sendto(b'HELLO ' + t1, relay)
             self.assertEqual(u1.recv(64), b'MATCH')
+
+    def test_doom(self):
+        """00091: the zone is the server of the game, for 2 to 8 players."""
+        now, out = [1000.0], {}
+        d = doom.Doom(lambda data, addr: out.setdefault(addr, []).append(data), lambda: now[0])
+        seq = {}
+
+        def say(n, *message):  # each datagram twice, with the one before
+            chunks = seq.setdefault(n, [])
+            chunks.append(doom.seal(message) + doom.DATA + str(len(chunks)).encode())
+            for _ in 0, 1:
+                self.assertTrue(d.feed(('10.0.5.1', n), doom.PACKET.join(chunks[:-6:-1])))
+
+        def heard(n):  # the messages since the last time
+            got = [g.split(doom.PACKET)[0].rpartition(doom.DATA)[0] for g in out.pop(('10.0.5.1', n), [])[::2]]
+            for g in got:
+                self.assertEqual(doom.seal(g[:-1]), g)
+            return [g[:-1] for g in got]
+
+        def players(count, kind, first):
+            for n in range(first, first + count):
+                d.join(('10.0.5.1', n), 'token')
+                say(n, 0xE0, 1, kind, 5, 2, 0, 0, 0, n)
+            return range(first, first + count)
+
+        self.assertFalse(d.feed(('9.9.9.9', 1), b'x'))
+        eight = players(8, doom.DEATHMATCH, 100)  # the eighth starts it
+        for slot, n in enumerate(eight):
+            self.assertEqual(heard(n), [bytes([0xD1, slot, 8, rules.DOOM_DELAY, 2, 5, 2]) + bytes(
+                b for i in eight for b in (0, 0, 0, i))])
+        for n in eight:
+            self.assertEqual(heard(100), [])
+            say(n, 0xE1, 1)
+        self.assertEqual([heard(n) for n in eight], [[b'\xd2\x01']] * 8)
+        for n in eight:
+            self.assertEqual(heard(100), [])
+            say(n, 0xEE, 0, 7, 0x10, n)
+        self.assertEqual([heard(n) for n in eight], [[b'\xde\0\xff' + bytes(b for i in eight for b in (0x10, i))]] * 8)
+        coop = players(3, doom.COOP, 200)  # two at a time
+        self.assertEqual([len(heard(n)) for n in coop], [1, 1, 0])
+        for n, check in (200, 1), (201, 2):  # the games no longer agree
+            say(n, 0xEE, 0, check, 0, 0)
+        self.assertEqual([heard(n) for n in coop], [[b'\xd3\x02'], [b'\xd3\x02'], []])
+        now[0] += 5
+        three = players(3, doom.DEATHMATCH, 60)
+        for _ in range(rules.DOOM_GATHER):  # these stay on the line, players 101 to 107 don't
+            for n in (*three, 100):
+                d.feed(('10.0.5.1', n), b'PING_SHIRO')
+            self.assertEqual(out[('10.0.5.1', 60)], [b'PONG_SHIRO'])
+            out.pop(('10.0.5.1', 60))
+            now[0] += 1
+        for n in three[1:]:
+            out.pop(('10.0.5.1', n))
+        self.assertIn(b'\xd3\x01', b''.join(out.pop(('10.0.5.1', 100))))  # so that game is over
+        say(60, *seq[60][0][:9])  # hello again
+        self.assertEqual([heard(n)[0][:3] for n in three], [bytes([0xD1, i, 3]) for i in range(3)])
+        for bad in (0xE0, 1, 3, 5, 2, 0, 0, 0, 0), (0xE0, 1, 2, 60, 2, 0, 0, 0, 0), (0xE0, 2, 2, 5, 2, 0, 0, 0, 0):
+            d.join(('10.0.5.1', 90), 'token')
+            seq.pop(90, None)
+            say(90, *bad)
+            self.assertIsNone(d.consoles['10.0.5.1', 90].game)
+
+    def test_doom_call(self):
+        """From the dialed number to the game, over the relay's socket."""
+        relay = ('127.0.0.1', self.relay.getsockname()[1])
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as a, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as b:
+            for n, u in enumerate((a, b)):
+                u.settimeout(3)
+                code, body = self.get('/netlink/dial?number=00091')
+                self.assertRegex(body, r'^relay \d+ [0-9a-f]{16}$')  # no ring: Doom dials, and waits for CONNECT
+                for _ in 0, 1:  # the first MATCH may get lost
+                    u.sendto(b'HELLO ' + body.split()[2].encode(), relay)
+                    self.assertEqual(u.recv(64), b'MATCH')
+                u.sendto(doom.seal([0xE0, 1, 1, 1, 0, 0, 0, 0, n]) + doom.DATA + b'0', relay)
+            self.assertEqual([u.recv(99)[:3] for u in (a, b)], [b'\xd1\0\x02', b'\xd1\x01\x02'])
+            u1 = self.hub.matchmaker.dial('10.0.5.9', '00081')  # another game from the same port
+            a.sendto(b'HELLO ' + u1.encode(), relay)
+            time.sleep(.2)
+            self.assertNotIn(a.getsockname(), [c for c in self.hub.relays.pairs])
+            b.recv(99)  # the start again
+            self.assertEqual(b.recv(99)[:2], b'\xd3\x01')
 
     def test_lobby_of_any_name_discs(self):
         """Players see each other, and one who picked an opponent meets only that one; without a pick, anyone."""

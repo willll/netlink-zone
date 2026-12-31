@@ -4,6 +4,7 @@ import socket
 import threading
 import time
 
+from .doom import Doom
 from .log import log
 
 ## NetLink Revival's TCP port of a waiting player.
@@ -72,6 +73,8 @@ class Relay:
         self.matchmaker = matchmaker
         ## its RelayTable
         self.table = table
+        ## the Doom calls
+        self.doom = Doom(sock.sendto)
 
     def run(self):
         """Handles datagrams until the socket is closed."""
@@ -92,9 +95,15 @@ class Relay:
             except Exception as e:  # nor what a player sends
                 log(f'RELAY {addr[0]}: {type(e).__name__}, call ended')
                 self.table.end_call('%s:%d' % addr)
+                self.doom.drop(addr, 'ended')
 
     def hello(self, token, addr):
         """A call's modem side at addr says it is there."""
+        if self.matchmaker.doom(token):
+            self.doom.join(addr, token)
+        if self.doom.has(addr, token):  # also if its MATCH got lost
+            self.sock.sendto(b'MATCH', addr)
+            return
         if self.matchmaker.hello(token, addr):
             self.sock.sendto(b'MATCH CALL' if self.table.is_caller(addr) else b'MATCH', addr)
             return
@@ -104,6 +113,8 @@ class Relay:
 
     def forward(self, data, addr):
         """A datagram of a game, from addr."""
+        if self.doom.feed(addr, data):
+            return
         to = self.table.relay_to(addr, len(data))
         two = to and self.table.two_callers(addr)
         for dest, d in two.feed(addr, data) if two else [(to, data)] if to else ():

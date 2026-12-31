@@ -138,6 +138,14 @@ Sega's matching server and tell one console to wait and the other to call, or se
 accepts one. How these games talk to that server is not known here. To start, it takes a disc image of one game to study,
 and a recording of what the original disc dials and sends first.
 
+### Doom, 2 to 8 players
+
+A Japanese Doom disc with the modem patch dials `00091`. The zone is then the server of the game, not a relay between
+two players: everybody picks Cooperative or Deathmatch and START, in any order, and needs no lobby. Co-op starts with the
+second player. Deathmatch starts with the eighth, or once nobody new has come for 20 seconds. The first
+player's level and difficulty count. If one hangs up, the game ends for all. Doom calls are in the log (`DOOM ...`), not
+on the control page. Tried between emulators only.
+
 ### Two callers (Daytona): experimental
 
 If both players dial, each game expects the other to answer, so the zone plays the waiting side for both until the race

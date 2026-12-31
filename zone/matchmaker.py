@@ -3,7 +3,7 @@ import time
 
 from .chat import ChatRooms
 from .log import log
-from .rules import AUTO, CODE, GAME, HELLO_LOST, RING_MAX, TWO_CALLERS_GAME, WAIT_GAME
+from .rules import AUTO, CODE, DOOM, GAME, HELLO_LOST, RING_MAX, TWO_CALLERS_GAME, WAIT_GAME
 from .tables import Calls
 from .twocallers import TwoCallers
 
@@ -91,6 +91,12 @@ class Matchmaker:
             self._match(c, other, now)
             return other['addr']
 
+    def doom(self, token):
+        """Whether token is that of a Doom call. It is used up then."""
+        tokens = self.state.calls.tokens
+        with self.state.lock:
+            return tokens.get(token, {}).get('id') == DOOM and bool(tokens.pop(token))
+
     def waits(self, token):
         """Whether the call's game waits for a ring."""
         with self.state.lock:
@@ -127,13 +133,13 @@ class Matchmaker:
 
     def _auto_call(self, player, number, now, key):
         """The token of a call to 000xx (xx: the game). Every caller waits on the line for the ring, until hello() pairs
-        two of them."""
+        two of them; Doom's calls play with the zone, which takes them at once."""
         s = self.state
         with s.lock:
             s.prune(now)
             for t in [t for t, c in s.calls.tokens.items() if c['player'] == player and AUTO.fullmatch(c['id'])][:-3]:
                 del s.calls.tokens[t]
-            return s.calls.add(number, player, now, True, key)
+            return s.calls.add(number, player, now, number != DOOM, key)
 
     # -- lock held
 

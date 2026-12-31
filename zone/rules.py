@@ -21,7 +21,15 @@ DIALED = re.compile(r'[0-9*#]{0,32}')
 ## The xx of 000xx.
 TITLES = {'81': 'Virtua Fighter Remix', '82': 'Puzzle Bobble 3', '83': 'Daytona USA Circuit Edition',
           '84': 'DecAthlete', '85': 'Virtual On', '86': 'Puyo Puyo Sun', '87': 'Saturn Bomberman',
-          '88': 'Sega Rally Championship Plus', '89': "Sega Worldwide Soccer '98", '90': 'Shadows of the Tusk'}
+          '88': 'Sega Rally Championship Plus', '89': "Sega Worldwide Soccer '98", '90': 'Shadows of the Tusk', '91': 'Doom'}
+## Doom's number: the zone itself is the server of its games, see doom.py.
+DOOM = '00091'
+## Frames from pressing a button until all games use it: hides about 170 ms of delay there and back.
+DOOM_DELAY = 6
+## Seconds a Doom deathmatch waits for one more player; eight start at once.
+DOOM_GATHER = 20
+## Seconds without a datagram that mean a Doom player hung up.
+DOOM_LOST = 10
 
 ## Seconds after its last page or call that a player of an any-name disc is forgotten.
 PLAYER_KEPT = 3600
