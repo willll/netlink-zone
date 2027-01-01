@@ -543,6 +543,7 @@ class Zone(unittest.TestCase):
         page = pages.games_page(['#duke'], *d.status())
         self.assertIn("<LI>ANN's game, deathmatch, level 53: <B>playing now</B> (ANN, B B&lt;DATASPLI, PLAYER 1,", page)
         self.assertIn('<LI>In the lobby: COO, DEE\n', page)
+        self.assertIn('docs/doom.md">how to patch the disc</A>', page)
         self.assertIn('AND 2 MORE', screen(201))
         key(200, doom.A)
         for button in doom.DOWN, doom.A:

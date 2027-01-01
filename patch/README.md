@@ -19,6 +19,7 @@
 | Sega Rally Championship Plus (Japan) | patched | 88 | two emulators |
 | Sega Worldwide Soccer '98 (Japan) | patched | 89 | two emulators, up to the kick-off |
 | Shadows of the Tusk | patched | 90 | two emulators, up to the players' names |
+| Doom (Japan) | patched another way, see [its guide](../docs/doom.md) | 91 | real Saturns, Japanese and US modem |
 
 In emulators, no match was played to its end. Sega Touring Car has no XBAND files on its disc, so this patch can't work.
 

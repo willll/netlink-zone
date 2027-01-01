@@ -11,6 +11,7 @@ python3 netlink_zone.py --ip <IPv4 address of this machine, as the Saturns reach
 |---|---|
 | [Deploying](docs/deploy.md) | a server of your own: ports, service, bridges, control page |
 | [Patching discs](patch/README.md) | the Japanese SegaNet games, and the program sent to a waiting Saturn |
+| [Patching Doom](docs/doom.md) | Doom over the modem, for 2 to 8 players |
 | [Debugging](docs/debug.md) | calls that don't meet, freezes, the log |
 | [Architecture](docs/architecture.md) | changing the code; `make docs` makes its documentation |
 
@@ -145,12 +146,12 @@ and a recording of what the original disc dials and sends first.
 
 ### Doom, 2 to 8 players
 
-A Japanese Doom disc with the modem patch dials `00091`. The zone is then not a relay between two players but shows a
+A Japanese Doom disc with the [modem patch](docs/doom.md) dials `00091`. The zone is then not a relay between two players but shows a
 lobby on the Saturn's screen: who is connected, and the open games. One player creates a game (number of players, mode,
 level, difficulty), others join it, and when its creator presses START it starts for all who are in. The zone is also the
 server of that game. If one hangs up, it ends for all. After a game, all are back in the lobby on the same call. Doom
-calls are in the log (`DOOM ...`), not on the control page; the zone's first web page shows who is in the lobby. Two real Saturns, with a Japanese and a US modem, played with an
-emulated one; more than 3 players were tried in emulators only. Discs from before the lobby have to be built again.
+calls are in the log (`DOOM ...`), not on the control page; the zone's first web page shows who is in the lobby. Two real
+Saturns, with a Japanese and a US modem, played with an emulated one; more than 3 players were tried in emulators only. Discs from before the lobby have to be built again.
 
 ### Two callers (Daytona): experimental
 

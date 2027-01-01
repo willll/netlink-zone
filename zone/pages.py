@@ -7,6 +7,8 @@ from .rules import ROOM_TITLES
 
 ## Where the zone has the pictures for browsers without the disc.
 PICTURES = '/netlink/pictures/'
+## How to make the Doom disc.
+DOOM_GUIDE = 'https://github.com/willll/netlink-zone/blob/main/docs/doom.md'
 
 
 def title(game):
@@ -136,7 +138,7 @@ def games_page(rooms, doom_games=(), doom_free=()):
 <P><FONT SIZE=5><B>Doom</B></FONT></P>
 {doom}
 <P>To play, start the Japanese Doom disc with the modem patch, choose Challenge, then Yes. You create and join games there, on
-the Saturn's screen.</P>''')
+the Saturn's screen. On a PC: <A HREF="{DOOM_GUIDE}">how to patch the disc</A>.</P>''')
 
 
 def players_page(rows, key):
