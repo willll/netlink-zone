@@ -29,19 +29,40 @@ class GameLobby:
             self._leave_rival(ip)
             s.visitors.last_game[ip] = (game, now)
             if name:
-                if not NAME.fullmatch(name):
-                    return 'Use 1 to 16 letters and digits, no spaces.'
-                if any(n.lower() == name.lower() and i != ip for i, (n, _) in names.items()):
-                    return 'Another player has that name.'
-                if ip not in names and len(names) >= MAX_NAMES:
-                    return 'Too many players, try again later.'
-                names[ip] = (name, now)
-                for g in s.games.open.values():
-                    if g['by'] == ip:
-                        g['nick'] = name
-            elif ip in names:
+                return self._take_name(ip, name, now)
+            if ip in names:
                 names[ip] = (names[ip][0], now)
         return ''
+
+    def _take_name(self, ip, name, now):
+        """Calls ip name, unless it is not allowed or somebody else's: what is wrong, or ''. Lock held."""
+        names = self.state.visitors.names
+        if not NAME.fullmatch(name):
+            return 'Use 1 to 16 letters and digits, no spaces.'
+        if any(n.lower() == name.lower() and i != ip for i, (n, _) in names.items()):
+            return 'Another player has that name.'
+        if ip not in names and len(names) >= MAX_NAMES:
+            return 'Too many players, try again later.'
+        names[ip] = (name, now)
+        for g in self.state.games.open.values():
+            if g['by'] == ip:
+                g['nick'] = name
+        return ''
+
+    def login(self, ip, name):
+        """ip's Saturn dialed in under name, from its memory: its name here, unless the player typed another.
+        @return what is wrong with the name, or ''
+        """
+        now, v = time.time(), self.state.visitors
+        with self.state.lock:
+            self.state.prune(now)
+            typed, before = v.names.get(ip, ('',))[0], v.logins.get(ip, ('',))[0]
+            if typed and typed != before:
+                return ''
+            wrong = self._take_name(ip, name, now)
+            if not wrong:
+                v.logins[ip] = (name, now)
+            return wrong
 
     def name_of(self, ip):
         """The name ip gave in the lobby, or else the one its Saturn gave the chat, from its memory; or ''."""

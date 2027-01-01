@@ -614,6 +614,18 @@ class Zone(unittest.TestCase):
         self.hub.lobby.chats('127.0.0.1', '#duke', 'carol')
         self.assertIn('You are <B>carol</B>', self.get('/netlink/lobby/duke/index.html')[1])
 
+    def test_name_from_the_saturns_login(self):
+        name = lambda: self.hub.lobby.name_of('127.0.0.1')
+        login = lambda n: self.get('/netlink/login?name=' + n)[0]
+        self.assertEqual((login('rob'), name()), (200, 'rob'))
+        self.assertIn('You are <B>rob</B>', self.get('/netlink/lobby/duke/index.html')[1])
+        self.assertEqual((login('kim'), name()), (200, 'kim'))  # changed on the Saturn
+        self.assertEqual((login('a%20b'), login(''), name()), (404, 404, 'kim'))
+        self.hub.lobby.visit('10.0.0.8', 'duke', 'Ann')
+        self.assertEqual((login('ann'), name()), (404, 'kim'))  # somebody else's
+        self.get('/netlink/lobby/duke/name?n=typed')
+        self.assertEqual((login('kim'), login('rob'), name()), (200, 200, 'typed'))
+
     def test_each_seganet_game_has_its_guide(self):
         page = pages.games_page([])
         for number, title in rules.TITLES.items():

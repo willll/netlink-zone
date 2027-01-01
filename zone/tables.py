@@ -20,6 +20,8 @@ class Visitors:
         """Empty."""
         ## address -> (the name it gave in the lobby, time of its last page)
         self.names = {}
+        ## address -> (the name its Saturn dialed in with, time)
+        self.logins = {}
         ## address -> (room key, nick, time last heard there): who can dial from the chat
         self.chatted = {}
         ## address -> (game of the lobby page it last loaded, time)
@@ -32,7 +34,7 @@ class Visitors:
         for ip, (_, _, t) in list(self.chatted.items()):
             if now - t > GAME_OPEN and ip not in keep:
                 del self.chatted[ip]
-        for table in (self.names, self.last_game):
+        for table in (self.names, self.logins, self.last_game):
             for ip, (_, t) in list(table.items()):
                 if now - t > NAME_KEPT:
                     del table[ip]

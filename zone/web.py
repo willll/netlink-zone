@@ -93,6 +93,9 @@ class Lobby(Handler):
             return self.answer(200, 'image/gif', PICTURES[path[len(pages.PICTURES):-4]])
         if path == '/netlink/dial':
             return self.dial(self.client_address[0], query)
+        if path == '/netlink/login':  # the bridge: a Saturn dialed in, and gave this name
+            wrong = self.server.site.hub.lobby.login(self.client_address[0], query.get('name', ''))
+            return self.answer(404 if wrong else 200, 'text/plain', '')
         if path in ('/', '/index.html', '/netlink/', '/netlink/index.html', '/netlink/lobby/'):
             hub = self.server.site.hub
             return self.answer(200, 'text/html', pages.games_page([name for name, _, _ in hub.chat.listing()], *hub.doom.status()))
