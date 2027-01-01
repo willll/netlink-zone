@@ -22,6 +22,9 @@ DIALED = re.compile(r'[0-9*#]{0,32}')
 TITLES = {'81': 'Virtua Fighter Remix', '82': 'Puzzle Bobble 3', '83': 'Daytona USA Circuit Edition',
           '84': 'DecAthlete', '85': 'Virtual On', '86': 'Puyo Puyo Sun', '87': 'Saturn Bomberman',
           '88': 'Sega Rally Championship Plus', '89': "Sega Worldwide Soccer '98", '90': 'Shadows of the Tusk', '91': 'Doom'}
+## The US games' names, by their chat room, which is also in their pages' addresses.
+ROOM_TITLES = {'daytona': 'Daytona USA: Championship Circuit Edition', 'rally': 'Sega Rally Championship Plus',
+               'bomber': 'Saturn Bomberman', 'duke': 'Duke Nukem 3D', 'virtualon': 'Cyber Troopers Virtual-On'}
 ## Doom's number: the zone itself is the server of its games, see doom.py.
 DOOM = '00091'
 ## Frames from pressing a button until all games use it: hides about 170 ms of delay there and back.

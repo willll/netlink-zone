@@ -78,7 +78,8 @@ class Zone(unittest.TestCase):
         code, page = self.get('/netlink/lobby/daytona/test.html')
         self.assertIn('mpathlaunch="7"', page)
         self.assertIn('pwchat://#daytona', page)
-        self.assertIn('/netlink/lobby/daytona/index.html', self.get('/')[1])  # a page that names no game
+        self.assertIn('/netlink/lobby/daytona/index.html">Daytona USA: Championship Circuit Edition</A>', self.get('/')[1])  # names no game
+        self.assertIn('NetLink Zone: Daytona USA: Championship', self.get('/netlink/lobby/daytona/index.html')[1])
         for bad in ('/netlink/lobby/<b>/', '/netlink/lobby/daytona/x.html', '/etc/passwd'):
             self.assertEqual(self.get(bad)[0], 404, bad)
         self.assertIn(SATURN_UA, self.out.getvalue())

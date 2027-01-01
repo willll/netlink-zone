@@ -1,6 +1,13 @@
 """The HTML of the lobbies. Everything a player typed goes through html.escape()."""
 import html
 
+from .rules import ROOM_TITLES
+
+
+def title(game):
+    """A game's full name, or its name in the path if the zone does not know it."""
+    return html.escape(ROOM_TITLES.get(game, game))
+
 
 def chat_links(ip, irc_port, game):
     """Ways a lobby page might have started the chat; the browser accepts one of them (to be found with the
@@ -62,7 +69,7 @@ def lobby_page(game, ip, irc_port, players, games=(), note='', name=''):
         how = f'<B>{state} now{since}</B>' if state else 'not on the line yet'
         lines += f'<LI><A HREF="join?id={i}">Play {html.escape(nick)}</A>: {how} (game {i})\n'
     lines = f'<UL>\n{lines}</UL>' if lines else '<P>Nobody has opened a game yet.</P>'
-    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''{note and f'<P><B>{note}</B></P>'}
+    return PAGE.format(title=f'NetLink Zone: {title(game)}', body=f'''{note and f'<P><B>{note}</B></P>'}
 <FORM ACTION="name" METHOD="GET">Your name, for the other players:
 <INPUT TYPE="text" NAME="n" SIZE="16" MAXLENGTH="16" VALUE="{html.escape(name)}">
 <INPUT TYPE="submit" VALUE="Save"></FORM>
@@ -85,7 +92,7 @@ def game_page(game, gid, text, state=''):
     """
     links = {'waits': DIAL_LINK, 'calls': WAIT_LINK, '': DIAL_LINK + WAIT_LINK}[state]
     links = links.replace('HREF="dial"', f'HREF="dial?id={gid}"').replace('HREF="wait"', f'HREF="wait?id={gid}"')
-    return PAGE.format(title=f'NetLink Zone: {html.escape(game)}', body=f'''<P>{text}</P>
+    return PAGE.format(title=f'NetLink Zone: {title(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P>One player dials, the other waits: if both Dial, each races alone.</P>
 {links}
@@ -99,7 +106,7 @@ def games_page(rooms):
     """For a page request the zone can't tie to a game: the lobbies it has.
     @param rooms the names of the chat's rooms
     """
-    links = ''.join(f'<LI><A HREF="/netlink/lobby/{html.escape(r[1:])}/index.html">{html.escape(r[1:])}</A>\n'
+    links = ''.join(f'<LI><A HREF="/netlink/lobby/{html.escape(r[1:])}/index.html">{title(r[1:])}</A>\n'
                     for r in rooms if r[0] == '#')
     return PAGE.format(title='NetLink Zone', body=f'<P>Pick your game:</P>\n<UL>\n{links}</UL>')
 
@@ -141,7 +148,7 @@ def test_page(game, ip, irc_port):
     """Every candidate format of the chat link, to try on a console."""
     links = ''.join(f'<LI><A HREF="{html.escape(u)}">{chr(65 + i)}: {html.escape(why)}</A><BR>'
                     f'<FONT SIZE=2>{html.escape(u)}</FONT>\n' for i, (u, why) in enumerate(chat_links(ip, irc_port, game)))
-    return PAGE.format(title=f'NetLink Zone link test: {html.escape(game)}', body=f'''
+    return PAGE.format(title=f'NetLink Zone link test: {title(game)}', body=f'''
 <P>Try each link and come back. The server log shows which one reaches the chat.</P>
 <OL>
 {links}</OL>
