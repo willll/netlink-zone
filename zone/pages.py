@@ -41,34 +41,58 @@ def picture(name, width, height, alt):
 
 
 def elsewhere(page, pictures):
-    """A page for a browser without the disc, which may not open file://: the pictures come from the zone, or are left out.
+    """A page for a PC or phone, which has neither the disc nor a modem: the pictures come from the zone, or are left out, and
+    what only works on a Saturn is no link.
     @param page its HTML
     @param pictures the names of those that the zone has
     """
+    page = page.replace(MENU_LINK, '<A HREF="/">').replace(MENU_TEXT, "All the zone's games")
+    page, gone = re.subn(r'<A HREF="(?:file:|pwchat:|wait\b|dial\b)[^>]*>(.*?)</A>', r'<FONT COLOR="#999999">\1</FONT>', page,
+                         flags=re.S)
+    if gone:
+        page = page.replace(BODY, BODY + '<P><I>You are not on a Saturn: what is grey works only there.</I></P>\n', 1)
+    if 'NetLink Zone: Daytona USA' not in page:  # the small logo is the one of the disc the pictures are from
+        pictures = set(pictures) - {'gamesmal'}
     return re.sub(r'<IMG SRC="file://(\w+)\.gif"(.*?) ALT="(.*?)">',
                   lambda m: f'<IMG SRC="{PICTURES}{m[1]}.gif"{m[2]} ALT="{m[3]}">' if m[1] in pictures else m[3], page)
 
 
+## Back to the disc's own menu, as its pages do it.
+MENU_LINK, MENU_TEXT = '<A HREF="file://netlink.htm">', "Back to the game's NetLink menu"
+## Where a page's own text starts: as wide as the pictures above it.
+BODY = '<CENTER><TABLE BORDER=0 WIDTH=576><TR><TD>\n'
 ## The frame of every page for the games' own browser, which knows HTML 3. Black, as the discs' own NetLink menu.
 PAGE = f'''<HTML><HEAD><TITLE>{{title}}</TITLE></HEAD>
-<BODY BGCOLOR="#000000" TEXT="#FFFFFF" LINK="#66AAFF" VLINK="#FFAA33">
+<BODY BGCOLOR="#000000" TEXT="#FFFFFF" LINK="#66AAFF" VLINK="#66AAFF">
 <CENTER><TABLE BORDER=0 WIDTH=576><TR><TD ALIGN=CENTER>{picture('zone', 324, 88, 'NetLink Zone')}
 <TD ALIGN=CENTER>{picture('gamesmal', 180, 88, '')}</TABLE>
 <FONT SIZE=5 COLOR="#FFAA33"><B>{{title}}</B></FONT></CENTER>
-{{body}}
-<P><A HREF="file://netlink.htm">{picture('home_b', 226, 27, '')}<BR>Back to the game's NetLink menu</A></P>
+{BODY}{{body}}
+<P>{MENU_LINK}{picture('home_b', 226, 27, '')}<BR>{MENU_TEXT}</A></P>
+</TABLE></CENTER>
 </BODY></HTML>
 '''
+## Seconds after which a page that shows who is there loads itself again.
+RELOAD = 30
+
+
+def reloading(page, address):
+    """Makes a page load itself again after RELOAD seconds.
+    @param page its HTML
+    @param address its path
+    @return the new HTML
+    """
+    return page.replace('</HEAD>', f'<META HTTP-EQUIV="REFRESH" CONTENT="{RELOAD}; URL={address}"></HEAD>', 1)
 
 
 ## For a player who waits.
-WAIT_LINK = '''<P><A HREF="wait"><FONT SIZE=5>Wait, on a real Saturn</FONT></A></P>
-<P>The game starts and waits up to 10 minutes for its opponent, who dials. After a race, the Wait of the game's own menu
-works too, but not its Dial: to dial, come back to these pages. The chat's own Wait is for emulators.</P>'''
+WAIT_LINK = '''<P><A HREF="wait"><FONT SIZE=5>Wait, on a real Saturn</FONT></A><BR>
+Starts the game, which waits up to 10 minutes for a player who dials.</P>'''
 ## For a player who dials.
-DIAL_LINK = '''<P><A HREF="dial"><FONT SIZE=5>Dial, on a real Saturn</FONT></A></P>
-<P>Fewer freezes in the race than with the chat's Dial. Type any digit but 0, then press Dial. After a race, the Dial of the
-game's own menu works too: it calls the same opponent.</P>'''
+DIAL_LINK = '''<P><A HREF="dial"><FONT SIZE=5>Dial, on a real Saturn</FONT></A><BR>
+Starts the game: type any digit but 0, then press Dial.</P>'''
+## What both need to know for the next race.
+AGAIN = '''<P>To play the same opponent again, use the same choice, Wait or Dial, in the game's own menu.</P>'''
 
 
 def lobby_page(game, ip, irc_port, players, games=(), note='', name=''):
@@ -88,18 +112,35 @@ def lobby_page(game, ip, irc_port, players, games=(), note='', name=''):
         how = f'<B>{state} now{since}</B>' if state else 'not on the line yet'
         lines += f'<LI><A HREF="join?id={i}">Play {html.escape(nick)}</A>: {how} (game {i})\n'
     lines = f'<UL>\n{lines}</UL>' if lines else '<P>Nobody has opened a game yet.</P>'
-    return PAGE.format(title=f'NetLink Zone: {title(game)}', body=f'''{note and f'<P><B>{note}</B></P>'}
-<FORM ACTION="name" METHOD="GET">Your name, for the other players:
-<INPUT TYPE="text" NAME="n" SIZE="16" MAXLENGTH="16" VALUE="{html.escape(name)}">
-<INPUT TYPE="submit" VALUE="Save"></FORM>
-<P>{picture('tip_b', 226, 27, '')}<BR>To play, join a game, or open one for your opponent to join.</P>
+    you = f'You are <B>{html.escape(name)}</B>. <A HREF="name">Change your name</A>' if name else \
+        'The others see you as "a player". <A HREF="name">Choose your name</A>'
+    return reloading(PAGE.format(title=f'NetLink Zone: {title(game)}', body=f'''{note and f'<P><B>{note}</B></P>'}
+<P>{you}</P>
+<P><A HREF="quick">{picture('tip_b', 226, 27, 'QUICK LINK')}<BR><FONT SIZE=5>Play now</FONT></A><BR>
+Joins the first open game, or opens one for you.</P>
+<P><FONT SIZE=5 COLOR="#FFAA33">Open games</FONT></P>
 {lines}
-<P><A HREF="index.html">Refresh</A></P>
 <P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
-{WAIT_LINK}{DIAL_LINK}
-<P>This Dial calls the first player who waits. To choose one, pick their name above.</P>
-<P><A HREF="{html.escape(url)}">{picture('chat_b', 226, 27, '')}<BR><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
-<P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
+<P><FONT SIZE=5 COLOR="#FFAA33">Play whoever comes first</FONT></P>
+{WAIT_LINK}
+{DIAL_LINK}
+{AGAIN}
+<P><A HREF="{html.escape(url)}">{picture('chat_b', 226, 27, 'CHAT')}<BR><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)<BR>
+<A HREF="test.html">Chat does not open? Try other link formats</A></P>
+<P>This page loads itself again every {RELOAD} seconds. <A HREF="index.html">Refresh now</A></P>'''),
+                     f'/netlink/lobby/{game}/index.html?auto=1')
+
+
+def name_page(game, name):
+    """Where a player types a name: not in the lobby, which loads itself again and would lose it.
+    @param game its name in the path
+    @param name the visitor's name so far, or ''
+    """
+    return PAGE.format(title=f'NetLink Zone: {title(game)}', body=f'''<FORM ACTION="name" METHOD="GET"><P>Your name, for the other players:
+1 to 16 letters and digits.</P>
+<P><INPUT TYPE="text" NAME="n" SIZE="16" MAXLENGTH="16" VALUE="{html.escape(name)}">
+<INPUT TYPE="submit" VALUE="Save"></P></FORM>
+<P><A HREF="index.html">Back to the lobby</A></P>''')
 
 
 def game_page(game, gid, text, state=''):
@@ -115,10 +156,11 @@ def game_page(game, gid, text, state=''):
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
 <P>One player dials, the other waits: if both Dial, each races alone.</P>
 {links}
+{AGAIN}
 <P>On an emulator:</P>
 <P><A HREF="file://xs028000.exe" mpathlaunch="7"><FONT SIZE=5>Dial</FONT></A></P>
-<P>On the Dial An Opponent screen, press Dial. With an empty box on a Saturn, type any digit but 0 first (the game
-remembers it).</P>''')
+<P>On the Dial An Opponent screen, press Dial.</P>
+<P><A HREF="index.html">Back to the lobby</A></P>''')
 
 
 def games_page(rooms, doom_games=(), doom_free=()):
@@ -138,20 +180,20 @@ def games_page(rooms, doom_games=(), doom_free=()):
         doom += f'<LI>In the lobby: {html.escape(", ".join(doom_free))}\n'
     seganet = ''.join(f'<LI><A HREF="{a}">{html.escape(t)}</A>\n' for t, a in SEGANET_GUIDES.items())
     doom = f'<UL>\n{doom}</UL>' if doom else '<P>Nobody is in the lobby right now.</P>'
-    return PAGE.format(title='NetLink Zone', body=f'''<P><FONT SIZE=5><B>US NetLink discs</B></FONT></P>
+    return reloading(PAGE.format(title='NetLink Zone', body=f'''<P><FONT SIZE=5 COLOR="#FFAA33">US NetLink discs</FONT></P>
 <P>The original disc, no patch, 2 players. Pick your game:</P>
 <UL>
 {links}</UL>
-<P><FONT SIZE=5><B>Japanese Doom disc</B></FONT></P>
+<P><FONT SIZE=5 COLOR="#FFAA33">Japanese Doom disc</FONT></P>
 <P>A patched copy, 2 to 8 players.</P>
 {doom}
 <P>To play, start the patched disc, choose Challenge, then Yes. You create and join games there, on
 the Saturn's screen. On a PC: <A HREF="{DOOM_GUIDE}">how to patch the disc</A>.</P>
-<P><FONT SIZE=5><B>Japanese SegaNet discs</B></FONT></P>
+<P><FONT SIZE=5 COLOR="#FFAA33">Japanese SegaNet discs</FONT></P>
 <P>A patched copy, 2 players; they don't play with the US discs. To play, choose Challenge, then Yes. On a PC, how to
 patch each:</P>
 <UL>
-{seganet}</UL>''')
+{seganet}</UL>'''), '/?auto=1')
 
 
 def players_page(rows, key):

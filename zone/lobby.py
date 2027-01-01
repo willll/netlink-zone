@@ -44,9 +44,18 @@ class GameLobby:
         return ''
 
     def name_of(self, ip):
-        """The name ip gave in the lobby, or ''."""
+        """The name ip gave in the lobby, or else the one its Saturn gave the chat, from its memory; or ''."""
         with self.state.lock:
-            return self.state.visitors.names.get(ip, ('',))[0]
+            name = self.state.nick_of(ip)
+            return '' if name == 'a player' else name
+
+    def quick(self, ip, game):
+        """The game ip had better play: (its ID, whether ip opened it itself), who is on the line first; or (None, False)."""
+        ids = [o[0] for o in self.open_games(game, ip)]
+        with self.state.lock:
+            own = {i for i, g in self.state.games.open.items() if g['by'] == ip}
+        gid = next((i for i in ids if i not in own), ids[0] if ids else None)
+        return gid, gid in own
 
     def room_of(self, ip):
         """The chat room of the lobby ip last looked at."""

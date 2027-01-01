@@ -5,6 +5,7 @@ import io
 import json
 import os
 import random
+import re
 import socket
 import struct
 import time
@@ -588,6 +589,31 @@ class Zone(unittest.TestCase):
         self.assertIsNone(d.consoles['10.0.5.1', 91].hello)
         self.assertIn('1 CONNECTED', screen(90))
 
+    def test_lobby_on_a_pc_and_reload(self):
+        saturn = self.get('/netlink/lobby/bomber/index.html')[1]
+        pc = self.get('/netlink/lobby/bomber/index.html', browser='Mozilla/5.0 (X11; Linux)')[1]
+        for page in saturn, pc:
+            self.assertIn('<META HTTP-EQUIV="REFRESH" CONTENT="30; URL=/netlink/lobby/bomber/index.html?auto=1">', page)
+            self.assertIn('<A HREF="quick">', page)
+        self.assertIn('<A HREF="file://netlink.htm">', saturn)
+        self.assertIn('<A HREF="wait">', saturn)
+        self.assertIn('<A HREF="/">', pc)
+        self.assertNotRegex(pc, r'<A HREF="(file|pwchat|wait|dial)')
+        # Quick Link: opens a game, then shows the same one instead of a second
+        gid = re.search(r'Game ID: (\d{4})', self.get('/netlink/lobby/quicktest/quick')[1])[1]
+        self.assertIn(f'Game ID: {gid}', self.get('/netlink/lobby/quicktest/quick')[1])
+        # a page that loads itself again does not end the rematches
+        rivals = self.hub.state.games.rivals
+        rivals['127.0.0.1'] = ('10.9.9.9', time.time())
+        self.get('/netlink/lobby/duke/index.html?auto=1')
+        self.assertIn('127.0.0.1', rivals)
+        self.get('/netlink/lobby/duke/index.html')
+        self.assertNotIn('127.0.0.1', rivals)
+        # no name typed: the one the Saturn gave the chat
+        self.assertIn('The others see you as "a player"', saturn)
+        self.hub.lobby.chats('127.0.0.1', '#duke', 'carol')
+        self.assertIn('You are <B>carol</B>', self.get('/netlink/lobby/duke/index.html')[1])
+
     def test_each_seganet_game_has_its_guide(self):
         page = pages.games_page([])
         for number, title in rules.TITLES.items():
@@ -775,12 +801,13 @@ class Zone(unittest.TestCase):
         for bad in ('a%20b', '%3Cb%3E', 'x' * 17, '%C3%A9'):
             self.assertIn('Use 1 to 16 letters', lobby('name?n=' + bad))
         self.assertNotIn('127.0.0.1', hub.state.visitors.names)
-        self.assertIn('VALUE="will_2"', lobby('name?n=will_2'))
+        self.assertIn('You are <B>will_2</B>', lobby('name?n=will_2'))
+        self.assertIn('VALUE="will_2"', lobby('name'))  # the form
         self.assertIn('VALUE="will_2"', lobby('name?n='))
         gid = hub.lobby.create_game('127.0.0.1', 'duke')
         self.assertEqual(hub.state.games.open[gid]['nick'], 'will_2')
         hub.state.visitors.names['10.0.1.7'] = ('Bob', time.time() - rules.NAME_KEPT - 1)
-        self.assertIn('VALUE="Bob"', lobby('name?n=Bob'))  # free again
+        self.assertIn('You are <B>Bob</B>', lobby('name?n=Bob'))  # free again
 
     def callers(self):
         """Two Daytona callers matched by the zone: their addresses and TwoCallers."""

@@ -81,7 +81,18 @@ set, see [deploy.md](deploy.md#point-the-bridges-at-it). Tried with the Japanese
 
 To play alone or with the link cable, hold **START** while the disc starts.
 
-How the patch works, and its tests: [patch/doom/modem](../patch/doom/modem/README.md).
+## Source code
+
+The modem patch is in this repository, in [`patch/doom`](../patch/doom):
+
+- [`modem/build.py`](../patch/doom/modem/build.py): the program you run; compiles the code and puts it on the disc
+- [`modem/doomnet.c`](../patch/doom/modem/doomnet.c): what runs on the Saturn: the modem, the lobby, the game between 2 to 8 players
+- [`modem/xband_lobby.c`](../patch/doom/modem/xband_lobby.c) and [`modem/xband_check.c`](../patch/doom/modem/xband_check.c): the changes
+  to the XBAND menu
+- [`tools/ssp_patch.py`](../patch/doom/tools/ssp_patch.py): applies the fix patch
+
+The server's side is [`zone/doom.py`](../zone/doom.py). [How it works, and its tests](../patch/doom/modem/README.md). The fix patch
+is fafling's own work, at [SegaXtreme](https://segaxtreme.net/resources/doom-fix-patch.287/).
 
 ## If it does not work
 

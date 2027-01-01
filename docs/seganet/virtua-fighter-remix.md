@@ -52,5 +52,17 @@ on the screen with both names is normal.
 To play without the modem, use the original disc: on the copy, holding START leads to the console's CD player in the emulator,
 not to the game.
 
-An error message, or no connection? See [If it does not work](../../patch/README.md#if-it-does-not-work), which also tells what the patch
-changes.
+## Source code
+
+The patch is in this repository, in [`patch/disc`](../../patch/disc), the same for all ten SegaNet games:
+
+- [`patch_disc.py`](../../patch/disc/patch_disc.py): the program you run; finds where the files fit, and writes the copy
+- [`xband.py`](../../patch/disc/xband.py): the changes to Sega's network files
+- [`cdimage.py`](../../patch/disc/cdimage.py): reads and writes the disc image
+- [`test_patch_disc.py`](../../patch/disc/test_patch_disc.py): the tests
+
+[What is changed](../../patch/README.md#what-is-changed) explains it. Sega's own files are not in there.
+
+## If it does not work
+
+See the [list of messages and causes](../../patch/README.md#if-it-does-not-work).

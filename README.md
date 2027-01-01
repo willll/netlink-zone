@@ -114,7 +114,9 @@ This Dial calls the first player who waits. To choose one, pick their name in th
 Saturn** on their game's page.
 
 The lobby lists each open game with its player's name, and whether they wait on the line now and for how long. Players
-type their name once at the top of the lobby (1 to 16 letters, digits, `-` or `_`; two players can't have the same one).
+choose their name on a page of its own (1 to 16 letters, digits, `-` or `_`; two players can't have the same one); until then
+it is the one their Saturn gave the chat, from its memory. The lobby loads itself again every 30 seconds. **Quick Link** joins the
+first open game, or opens one. On a PC or phone, what only works on a Saturn is grey.
 The zone knows a player by their internet address: it keeps the name for a day after their last page, until it restarts,
 and two Saturns behind one public address share it. Whoever picks a game's Dial or Wait link has it for 2 minutes; the
 others are told that it is taken.

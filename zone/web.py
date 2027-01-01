@@ -86,8 +86,9 @@ class Lobby(Handler):
         query = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
         if path == '/netlink/players':  # not logged: it reloads every 5 s, and has the player's key
             return self.players(query)
-        log(f'HTTP {self.client_address[0]} {self.command} {KEY.sub("...", self.path)!r} Host={self.headers.get("Host")!r} '
-            f'UA={self.headers.get("User-Agent")!r}')
+        if 'auto' not in query:  # a page that loads itself again would fill the log
+            log(f'HTTP {self.client_address[0]} {self.command} {KEY.sub("...", self.path)!r} Host={self.headers.get("Host")!r} '
+                f'UA={self.headers.get("User-Agent")!r}')
         if path.startswith(pages.PICTURES) and path.endswith('.gif') and path[len(pages.PICTURES):-4] in PICTURES:
             return self.answer(200, 'image/gif', PICTURES[path[len(pages.PICTURES):-4]])
         if path == '/netlink/dial':
@@ -118,7 +119,8 @@ class Lobby(Handler):
     def lobby(self, client, game, page, query):
         """A page of game's lobby, for the player at the address client."""
         site, hub = self.server.site, self.server.site.hub
-        note = hub.lobby.visit(client, game, query.get('n', '') if page == 'name' else None)
+        # a page that loads itself again is no visit: that would end the rematches
+        note = '' if 'auto' in query else hub.lobby.visit(client, game, query.get('n', '') if page == 'name' else None)
         body, wrong = self.PAGES.get(page, Lobby.page_lobby)(self, client, game, query)
         if isinstance(body, bytes):
             return self.answer(200, PROGRAM_TYPE, body)
@@ -129,6 +131,17 @@ class Lobby(Handler):
     def page_lobby(self, client, game, query):
         """The lobby itself."""
         return None, ''
+
+    def page_name(self, client, game, query):
+        """The form for a name; once it is sent, the lobby."""
+        return None if 'n' in query else pages.name_page(game, self.server.site.hub.lobby.name_of(client)), ''
+
+    def page_quick(self, client, game, query):
+        """The first game to join, or else a new one."""
+        gid, own = self.server.site.hub.lobby.quick(client, game)
+        if own:
+            return pages.game_page(game, gid, 'Your game is open: give its ID to your opponent.'), ''
+        return self.page_join(client, game, {'id': gid}) if gid else self.page_create(client, game, query)
 
     def page_test(self, client, game, query):
         """Every chat link format."""
@@ -170,7 +183,7 @@ class Lobby(Handler):
 
     ## The lobby's pages by the last part of their path.
     PAGES = {'test.html': page_test, 'create': page_create, 'join': page_join, 'wait': page_wait, 'dial': page_dial,
-             'name': page_lobby}
+             'name': page_name, 'quick': page_quick}
 
     def players(self, query):
         """The lobby of the discs that take any name."""

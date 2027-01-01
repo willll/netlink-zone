@@ -57,5 +57,17 @@ an emulator).
 - The US NetLink disc of Saturn Bomberman needs no patch, but plays through [the zone's lobby](../../README.md): the two discs don't meet.
 - Between two emulators it ran at full speed with a delay of 100 ms each way, and at about 80 % with 160 ms.
 
-An error message, or no connection? See [If it does not work](../../patch/README.md#if-it-does-not-work), which also tells what the patch
-changes.
+## Source code
+
+The patch is in this repository, in [`patch/disc`](../../patch/disc), the same for all ten SegaNet games:
+
+- [`patch_disc.py`](../../patch/disc/patch_disc.py): the program you run; finds where the files fit, and writes the copy
+- [`xband.py`](../../patch/disc/xband.py): the changes to Sega's network files
+- [`cdimage.py`](../../patch/disc/cdimage.py): reads and writes the disc image
+- [`test_patch_disc.py`](../../patch/disc/test_patch_disc.py): the tests
+
+[What is changed](../../patch/README.md#what-is-changed) explains it. Sega's own files are not in there.
+
+## If it does not work
+
+See the [list of messages and causes](../../patch/README.md#if-it-does-not-work).
