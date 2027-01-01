@@ -38,6 +38,8 @@ class Hub:
         self.lobby = GameLobby(self.state)
         ## for the players' page
         self.players = PlayerLobby(self.state)
+        ## the Doom calls, once the relay runs
+        self.doom = None
         ## for the control page
         self.desk = Desk(self.state)
 
@@ -62,5 +64,7 @@ def start(ip, http_port, irc_port, hub, host='0.0.0.0', relay_port=20000):
     web = Web((host, http_port), Lobby, Site(ip, irc.server_address[1], hub, udp.getsockname()[1]))
     for s in (irc, web):
         threading.Thread(target=s.serve_forever, daemon=True).start()
-    threading.Thread(target=Relay(udp, hub.matchmaker, hub.relays).run, daemon=True).start()
+    relay = Relay(udp, hub.matchmaker, hub.relays)
+    hub.doom = relay.doom
+    threading.Thread(target=relay.run, daemon=True).start()
     return web, irc, udp

@@ -237,7 +237,7 @@ class Game:
 
 
 class Doom:
-    """All Doom calls. Used by the relay's thread only."""
+    """All Doom calls. Used by the relay's thread only, but for status()."""
 
     def __init__(self, sendto, clock=time.time):
         """@param sendto the relay socket's
@@ -267,6 +267,16 @@ class Doom:
         c = self.consoles.pop(addr, None)
         if c and c.game:
             c.game.leave(c, why)
+
+    def status(self):
+        """Who is there, for the web page. Other threads call it, without a lock: so it reads copies, and changes nothing.
+        @return ([(names, its creator's first, 'deathmatch' or 'co-op', level, most players, whether it runs)] for each game,
+        the names of those in no game)
+        """
+        here = [(c.game, c.name) for c in list(self.consoles.values()) if c.hello and self.clock() - c.at <= DOOM_LOST]
+        games = [([c.name for c in list(g.consoles)], 'co-op' if g.kind == COOP else 'deathmatch', g.level, g.size, g.running)
+                 for g in dict.fromkeys(g for g, _ in here if g)]
+        return [g for g in games if g[0]], [name for g, name in here if not g]  # a game without players has just ended
 
     def prune(self):
         """Forgets the calls that went quiet: a modem side says PING every second."""

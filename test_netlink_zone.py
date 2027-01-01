@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 
-from zone import control, doom, irc, ppp, programs, rules, server, twocallers, web
+from zone import control, doom, irc, pages, ppp, programs, rules, server, twocallers, web
 from zone import relay as zone_relay
 
 SATURN_UA = 'Mozilla/2.0 (compatible; PlanetWeb/1.114 Rally; SEGA Saturn; TV; 640,480)'
@@ -36,9 +36,9 @@ class Zone(unittest.TestCase):
         self.relay.close()
         self._redirect.__exit__(None, None, None)
 
-    def get(self, path):
+    def get(self, path, browser=SATURN_UA):
         r = urllib.request.Request(f'http://127.0.0.1:{self.web.server_address[1]}{path}',
-                                   headers={'Host': 'www.sega.com', 'User-Agent': SATURN_UA})
+                                   headers={'Host': 'www.sega.com', 'User-Agent': browser})
         try:
             with urllib.request.urlopen(r) as f:
                 return f.status, f.read().decode()
@@ -68,6 +68,22 @@ class Zone(unittest.TestCase):
         s.sendall(f'PASS {pw}\r\nNICK {nick}\r\nUSER {nick} saturn netlink :{nick}\r\n'.encode())
         return s, self.read(s)
 
+    def test_pictures_without_the_disc(self):
+        """A PC may not open file://: it gets the zone's pictures, or none."""
+        path = '/netlink/lobby/daytona/index.html'
+        with unittest.mock.patch.object(web, 'PICTURES', {'zone': b'GIF89a'}):
+            page = self.get(path, 'Mozilla/5.0')[1]
+            self.assertIn('<IMG SRC="/netlink/pictures/zone.gif" WIDTH=324', page)
+            self.assertEqual(page.count('<IMG'), 1)
+            self.assertEqual(self.get(path)[1].count('<IMG SRC="file://'), 5)  # a Saturn
+            self.assertEqual(self.get('/netlink/pictures/zone.gif', 'Mozilla/5.0'), (200, 'GIF89a'))
+            for bad in 'home_b.gif', 'zone', '../zone/web.py', '':
+                self.assertEqual(self.get('/netlink/pictures/' + bad, 'Mozilla/5.0')[0], 404)
+        with unittest.mock.patch.object(web, 'PICTURES', {}):
+            page = self.get(path, 'Mozilla/5.0')[1]
+            self.assertNotIn('<IMG', page)
+            self.assertIn('<TD ALIGN=CENTER>NetLink Zone', page)
+
     def test_lobby_pages(self):
         code, page = self.get('/netlink/lobby/daytona/index.html')
         self.assertEqual(code, 200)
@@ -79,6 +95,7 @@ class Zone(unittest.TestCase):
         self.assertIn('mpathlaunch="7"', page)
         self.assertIn('pwchat://#daytona', page)
         self.assertIn('/netlink/lobby/daytona/index.html">Daytona USA: Championship Circuit Edition</A>', self.get('/')[1])  # names no game
+        self.assertIn('Nobody is in the lobby right now', self.get('/')[1])  # Doom's
         self.assertIn('NetLink Zone: Daytona USA: Championship', self.get('/netlink/lobby/daytona/index.html')[1])
         for bad in ('/netlink/lobby/<b>/', '/netlink/lobby/daytona/x.html', '/etc/passwd'):
             self.assertEqual(self.get(bad)[0], 404, bad)
@@ -500,6 +517,8 @@ class Zone(unittest.TestCase):
             key(n, doom.DOWN)
             key(n, doom.C)
         self.assertIn('8 OF 8 PLAYERS ARE IN', screen(107))
+        names = ['ANN', 'B B<DATASPLI'] + [f'PLAYER {i}' for i in range(1, 7)]
+        self.assertEqual(d.status(), ([(names, 'deathmatch', 53, 8, False)], []))
         for n in eight:
             heard(n)
         key(100, doom.START)
@@ -520,6 +539,10 @@ class Zone(unittest.TestCase):
         enter(200, b'COO', doom.COOP)  # meanwhile others go on in the lobby
         enter(201, b'DEE', 0, 99)
         self.assertIn('ANN           PLAYING', screen(201))
+        self.assertEqual(d.status(), ([(names, 'deathmatch', 53, 8, True)], ['COO', 'DEE']))
+        page = pages.games_page(['#duke'], *d.status())
+        self.assertIn("<LI>ANN's game, deathmatch, level 53: <B>playing now</B> (ANN, B B&lt;DATASPLI, PLAYER 1,", page)
+        self.assertIn('<LI>In the lobby: COO, DEE\n', page)
         self.assertIn('AND 2 MORE', screen(201))
         key(200, doom.A)
         for button in doom.DOWN, doom.A:
@@ -539,6 +562,7 @@ class Zone(unittest.TestCase):
         key(200, doom.A)
         heard(200), heard(201)
         key(201, doom.START)
+        self.assertEqual(d.status()[0][1], (['DEE', 'COO'], 'co-op', 59, 2, True))  # its creator first, who called last
         self.assertEqual([heard(n)[0][:7] for n in (201, 200)], [bytes([0xD1, i, 2, rules.DOOM_DELAY, 1, 59, 2]) for i in (0, 1)])
         for n, check in (200, 1), (201, 2):  # the games no longer agree
             say(n, 0xE1, 1)

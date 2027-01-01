@@ -5,12 +5,17 @@ import threading
 import urllib.parse
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 from . import pages
 from .log import log
 from .programs import DIAL_PROGRAM, PROGRAM_TYPE, WAIT_PROGRAM
 from .rules import AUTO, DIALED, GAME, KEY
 
+## The pictures the pages show, for browsers without a game's disc: name -> GIF. They are Sega's, so they are not in the
+## repository: whoever runs the zone copies them from a disc of theirs.
+PICTURES = {p.stem.lower(): p.read_bytes() for p in (Path(__file__).parent.parent / 'pictures').glob('*')
+            if p.suffix.lower() == '.gif'}
 ## Seconds a web client may stay silent.
 WEB_TIMEOUT = 30
 ## Web connections at once, in all.
@@ -69,6 +74,12 @@ class Site:
 class Lobby(Handler):
     """One request. The lobby's pages are the page_X methods: each returns (page or None for the lobby, note)."""
 
+    def answer(self, code, kind, body, headers=()):
+        """Only a Saturn has the pages' pictures, on its disc."""
+        if isinstance(body, str) and 'Saturn' not in self.headers.get('User-Agent', ''):
+            body = pages.elsewhere(body, PICTURES)
+        super().answer(code, kind, body, headers)
+
     def do_GET(self):
         """Finds the page. The games' browser only sends GET, so pages that change something take it too."""
         path, _, query = self.path.partition('?')
@@ -77,10 +88,13 @@ class Lobby(Handler):
             return self.players(query)
         log(f'HTTP {self.client_address[0]} {self.command} {KEY.sub("...", self.path)!r} Host={self.headers.get("Host")!r} '
             f'UA={self.headers.get("User-Agent")!r}')
+        if path.startswith(pages.PICTURES) and path.endswith('.gif') and path[len(pages.PICTURES):-4] in PICTURES:
+            return self.answer(200, 'image/gif', PICTURES[path[len(pages.PICTURES):-4]])
         if path == '/netlink/dial':
             return self.dial(self.client_address[0], query)
         if path in ('/', '/index.html', '/netlink/', '/netlink/index.html', '/netlink/lobby/'):
-            return self.answer(200, 'text/html', pages.games_page([name for name, _, _ in self.server.site.hub.chat.listing()]))
+            hub = self.server.site.hub
+            return self.answer(200, 'text/html', pages.games_page([name for name, _, _ in hub.chat.listing()], *hub.doom.status()))
         parts = path.split('/')  # '', 'netlink', 'lobby', game, page
         page = parts[4] if len(parts) == 5 else ''
         if parts[1:3] == ['netlink', 'lobby'] and len(parts) in (4, 5) and GAME.fullmatch(parts[3]) and \

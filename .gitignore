@@ -6,5 +6,6 @@ build/
 *.iso
 *.img
 *.zip
+pictures/
 *.bin
 !patch/saturn_wait/saturn_wait.bin

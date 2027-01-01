@@ -54,7 +54,9 @@ room for a newer one once its player has 4 open.
 The bridge needs the zone's address, [see](docs/deploy.md#point-the-bridges-at-it).
 
 The pages look like the original Zone's: the US game discs hold its logo and menu bars, and the browser takes them from
-the player's own disc (`file://zone.gif`). None of Sega's pictures are here, and other browsers show the pages without them.
+the player's own disc (`file://zone.gif`). None of Sega's pictures are here. A PC can't read them from a disc: to see them
+there too, copy `ZONE.GIF`, `GAMESMAL.GIF`, `HOME_B.GIF`, `TIP_B.GIF` and `CHAT_B.GIF` from a disc of yours to a folder
+`pictures` next to `netlink_zone.py` and restart the server. Without them, PCs get the pages without pictures.
 
 ### Waiting on a real Saturn (Daytona)
 
@@ -147,7 +149,7 @@ A Japanese Doom disc with the modem patch dials `00091`. The zone is then not a 
 lobby on the Saturn's screen: who is connected, and the open games. One player creates a game (number of players, mode,
 level, difficulty), others join it, and when its creator presses START it starts for all who are in. The zone is also the
 server of that game. If one hangs up, it ends for all. After a game, all are back in the lobby on the same call. Doom
-calls are in the log (`DOOM ...`), not on the control page. Two real Saturns, with a Japanese and a US modem, played with an
+calls are in the log (`DOOM ...`), not on the control page; the zone's first web page shows who is in the lobby. Two real Saturns, with a Japanese and a US modem, played with an
 emulated one; more than 3 players were tried in emulators only. Discs from before the lobby have to be built again.
 
 ### Two callers (Daytona): experimental

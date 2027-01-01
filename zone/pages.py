@@ -1,7 +1,12 @@
 """The HTML of the lobbies. Everything a player typed goes through html.escape()."""
 import html
+import re
 
 from .rules import ROOM_TITLES
+
+
+## Where the zone has the pictures for browsers without the disc.
+PICTURES = '/netlink/pictures/'
 
 
 def title(game):
@@ -26,8 +31,16 @@ def chat_links(ip, irc_port, game):
 
 def picture(name, width, height, alt):
     """One of the original Zone's pictures. They are on the US game discs, and the browser takes them from there: nothing
-    to download, and none of Sega's files here. Any other browser shows alt."""
+    to download, and none of Sega's files here. For other browsers see elsewhere()."""
     return f'<IMG SRC="file://{name}.gif" WIDTH={width} HEIGHT={height} BORDER=0 ALT="{alt}">'
+
+
+def elsewhere(page, pictures):
+    """page for a browser without the disc, which may not open file://: the pictures come from the zone, or are left out.
+    @param pictures the names of those that the zone has
+    """
+    return re.sub(r'<IMG SRC="file://(\w+)\.gif"(.*?) ALT="(.*?)">',
+                  lambda m: f'<IMG SRC="{PICTURES}{m[1]}.gif"{m[2]} ALT="{m[3]}">' if m[1] in pictures else m[3], page)
 
 
 ## The frame of every page for the games' own browser, which knows HTML 3. Black, as the discs' own NetLink menu.
@@ -102,13 +115,28 @@ def game_page(game, gid, text, state=''):
 remembers it).</P>''')
 
 
-def games_page(rooms):
-    """For a page request the zone can't tie to a game: the lobbies it has.
+def games_page(rooms, doom_games=(), doom_free=()):
+    """For a page request the zone can't tie to a game: the lobbies it has. Doom's is on the consoles' screens: here one only
+    sees who is there.
     @param rooms the names of the chat's rooms
+    @param doom_games and doom_free Doom.status()
     """
     links = ''.join(f'<LI><A HREF="/netlink/lobby/{html.escape(r[1:])}/index.html">{title(r[1:])}</A>\n'
                     for r in rooms if r[0] == '#')
-    return PAGE.format(title='NetLink Zone', body=f'<P>Pick your game:</P>\n<UL>\n{links}</UL>')
+    doom = ''
+    for names, mode, level, size, running in doom_games:
+        state = 'playing now' if running else f'{len(names)} of {size} players are in'
+        doom += f"<LI>{html.escape(names[0])}'s game, {mode}, level {level}: <B>{state}</B> ({html.escape(', '.join(names))})\n"
+    if doom_free:
+        doom += f'<LI>In the lobby: {html.escape(", ".join(doom_free))}\n'
+    doom = f'<UL>\n{doom}</UL>' if doom else '<P>Nobody is in the lobby right now.</P>'
+    return PAGE.format(title='NetLink Zone', body=f'''<P>Pick your game:</P>
+<UL>
+{links}</UL>
+<P><FONT SIZE=5><B>Doom</B></FONT></P>
+{doom}
+<P>To play, start the Japanese Doom disc with the modem patch, choose Challenge, then Yes. You create and join games there, on
+the Saturn's screen.</P>''')
 
 
 def players_page(rows, key):
