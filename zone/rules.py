@@ -26,8 +26,6 @@ TITLES = {'81': 'Virtua Fighter Remix', '82': 'Puzzle Bobble 3', '83': 'Daytona 
 DOOM = '00091'
 ## Frames from pressing a button until all games use it: hides about 170 ms of delay there and back.
 DOOM_DELAY = 6
-## Seconds a Doom deathmatch waits for one more player; eight start at once.
-DOOM_GATHER = 20
 ## Seconds without a datagram that mean a Doom player hung up.
 DOOM_LOST = 10
 

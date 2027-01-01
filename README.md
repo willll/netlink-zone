@@ -53,6 +53,9 @@ room for a newer one once its player has 4 open.
 
 The bridge needs the zone's address, [see](docs/deploy.md#point-the-bridges-at-it).
 
+The pages look like the original Zone's: the US game discs hold its logo and menu bars, and the browser takes them from
+the player's own disc (`file://zone.gif`). None of Sega's pictures are here, and other browsers show the pages without them.
+
 ### Waiting on a real Saturn (Daytona)
 
 Two real Saturns raced each other this way, and a Saturn that waited raced an emulator that dialed. It needs the US disc
@@ -140,11 +143,12 @@ and a recording of what the original disc dials and sends first.
 
 ### Doom, 2 to 8 players
 
-A Japanese Doom disc with the modem patch dials `00091`. The zone is then the server of the game, not a relay between
-two players: everybody picks Cooperative or Deathmatch and START, in any order, and needs no lobby. Co-op starts with the
-second player. Deathmatch starts with the eighth, or once nobody new has come for 20 seconds. The first
-player's level and difficulty count. If one hangs up, the game ends for all. Doom calls are in the log (`DOOM ...`), not
-on the control page. Tried between emulators only.
+A Japanese Doom disc with the modem patch dials `00091`. The zone is then not a relay between two players but shows a
+lobby on the Saturn's screen: who is connected, and the open games. One player creates a game (number of players, mode,
+level, difficulty), others join it, and when its creator presses START it starts for all who are in. The zone is also the
+server of that game. If one hangs up, it ends for all. After a game, all are back in the lobby on the same call. Doom
+calls are in the log (`DOOM ...`), not on the control page. Two real Saturns, with a Japanese and a US modem, played with an
+emulated one; more than 3 players were tried in emulators only. Discs from before the lobby have to be built again.
 
 ### Two callers (Daytona): experimental
 

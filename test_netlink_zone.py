@@ -73,6 +73,7 @@ class Zone(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn(f'pwchat://10.0.0.5:{self.irc.server_address[1]}"', page)
         self.assertIn('HREF="test.html"', page)
+        self.assertIn('SRC="file://zone.gif"', page)  # from the player's disc
         self.assertEqual(self.get('/netlink/lobby/rally/')[0], 200)
         code, page = self.get('/netlink/lobby/daytona/test.html')
         self.assertIn('mpathlaunch="7"', page)
@@ -421,34 +422,91 @@ class Zone(unittest.TestCase):
             self.assertEqual(u1.recv(64), b'MATCH')
 
     def test_doom(self):
-        """00091: the zone is the server of the game, for 2 to 8 players."""
+        """00091: the zone is the lobby and the server of the game, for 2 to 8 players."""
         now, out = [1000.0], {}
         d = doom.Doom(lambda data, addr: out.setdefault(addr, []).append(data), lambda: now[0])
-        seq = {}
+        seq, screens = {}, {}
 
-        def say(n, *message):  # each datagram twice, with the one before
+        def say(n, *message):  # each datagram twice, with the ones before
             chunks = seq.setdefault(n, [])
             chunks.append(doom.seal(message) + doom.DATA + str(len(chunks)).encode())
             for _ in 0, 1:
                 self.assertTrue(d.feed(('10.0.5.1', n), doom.PACKET.join(chunks[:-6:-1])))
 
-        def heard(n):  # the messages since the last time
-            got = [g.split(doom.PACKET)[0].rpartition(doom.DATA)[0] for g in out.pop(('10.0.5.1', n), [])[::2]]
-            for g in got:
-                self.assertEqual(doom.seal(g[:-1]), g)
-            return [g[:-1] for g in got]
+        def heard(n):  # the messages since the last time, but for the lobby's lines, which go to the screen
+            got = []
+            for g in out.pop(('10.0.5.1', n), [])[::2]:
+                g = g.split(doom.PACKET)[0].rpartition(doom.DATA)[0]
+                self.assertLessEqual(len(g), 128)  # what the bridges take
+                while g[:1] == b'\xd4':
+                    self.assertEqual(doom.seal(g[:34]), g[:35])
+                    screens.setdefault(n, {})[g[1]] = g[2:34].decode()
+                    g = g[35:]
+                if g:
+                    self.assertEqual(doom.seal(g[:-1]), g)
+                    got.append(g[:-1])
+            return got
 
-        def players(count, kind, first):
-            for n in range(first, first + count):
-                d.join(('10.0.5.1', n), 'token')
-                say(n, 0xE0, 1, kind, 5, 2, 0, 0, 0, n)
-            return range(first, first + count)
+        def key(n, button=0):
+            say(n, 0xE2, button >> 8, button & 255)
+
+        def screen(n):  # what the player sees once the last change has arrived
+            for _ in range(8):
+                key(n)
+                self.assertEqual(heard(n), [])
+            return '\n'.join(screens[n][row].rstrip() for row in range(doom.ROWS))
+
+        def enter(n, name=b'', kind=doom.DEATHMATCH, level=5):
+            d.join(('10.0.5.1', n), 'token')
+            seq.pop(n, None)
+            say(n, 0xE0, 2, kind, level, 2, 0, 0, 0, n, *name.ljust(12, b'\0'))
 
         self.assertFalse(d.feed(('9.9.9.9', 1), b'x'))
-        eight = players(8, doom.DEATHMATCH, 100)  # the eighth starts it
-        for slot, n in enumerate(eight):
-            self.assertEqual(heard(n), [bytes([0xD1, slot, 8, rules.DOOM_DELAY, 2, 5, 2]) + bytes(
-                b for i in eight for b in (0, 0, 0, i))])
+        eight = range(100, 108)
+        for n in eight:
+            enter(n, b'Ann\0junk' if n == 100 else b'B\xffb<dataSpli' if n == 101 else b'')
+        self.assertIn('8 CONNECTED', screen(107))
+        self.assertIn('  ANN           FREE\n  B B<DATASPLI  FREE\n  PLAYER 1      FREE\n  PLAYER 2', screen(107))
+        key(100, doom.A)  # creates a game
+        self.assertIn('WAITING FOR PLAYERS', screen(100))
+        key(100, doom.START)  # alone: nothing
+        self.assertIn("  ANN          1/2 DEATH MAP 5\n", screen(101))
+        for n in 101, 102:
+            key(n, doom.DOWN)
+            self.assertIn("+ ANN          1/2", screen(n))
+        key(101, doom.A)
+        key(102, doom.A)  # too late
+        self.assertIn("ANN'S GAME", screen(101))
+        self.assertIn('ANN STARTS THE GAME', screen(101))
+        self.assertIn('  ANN           IN ANN\n  B B<DATASPLI  IN ANN\n', screen(102))
+        self.assertNotIn('MAP', screen(102))
+        key(101, doom.RIGHT)  # only the one who created it changes it
+        key(100, doom.LEFT)  # not less than are in
+        self.assertIn('+ PLAYERS     2', screen(100))
+        for _ in range(9):
+            key(100, doom.RIGHT)
+        self.assertIn('2 OF 8 PLAYERS ARE IN\n\n  1 ANN\n  2 B B<DATASPLI\n  3 ...', screen(101))
+        for button in doom.DOWN, doom.RIGHT:
+            key(100, button)
+        self.assertIn('  PLAYERS     2\n+ MODE        COOPERATIVE\n', screen(100))  # the maps have places for two
+        for button in doom.UP, *[doom.RIGHT] * 6:
+            key(100, button)
+        self.assertIn('+ PLAYERS     8\n  MODE        DEATHMATCH\n', screen(100))
+        for button in doom.DOWN, doom.DOWN, doom.PAGE_LEFT, doom.LEFT, doom.DOWN, doom.RIGHT, doom.RIGHT:
+            key(100, button)
+        self.assertIn('LEVEL       53\n+ DIFFICULTY  ULTRA VIOLENCE\n  START THE GAME', screen(100))
+        for n in eight[2:]:
+            key(n, doom.DOWN)
+            key(n, doom.C)
+        self.assertIn('8 OF 8 PLAYERS ARE IN', screen(107))
+        for n in eight:
+            heard(n)
+        key(100, doom.START)
+        starts = [[bytes([0xD1, slot, 8, rules.DOOM_DELAY, 2, 53, 3]) + bytes(b for i in eight for b in (0, 0, 0, i))]
+                  for slot in range(8)]
+        self.assertEqual([heard(n) for n in eight], starts)
+        key(103)  # did not get it
+        self.assertEqual(heard(103), starts[3])
         for n in eight:
             self.assertEqual(heard(100), [])
             say(n, 0xE1, 1)
@@ -457,29 +515,50 @@ class Zone(unittest.TestCase):
             self.assertEqual(heard(100), [])
             say(n, 0xEE, 0, 7, 0x10, n)
         self.assertEqual([heard(n) for n in eight], [[b'\xde\0\xff' + bytes(b for i in eight for b in (0x10, i))]] * 8)
-        coop = players(3, doom.COOP, 200)  # two at a time
-        self.assertEqual([len(heard(n)) for n in coop], [1, 1, 0])
+
+        enter(200, b'COO', doom.COOP)  # meanwhile others go on in the lobby
+        enter(201, b'DEE', 0, 99)
+        self.assertIn('ANN           PLAYING', screen(201))
+        self.assertIn('AND 2 MORE', screen(201))
+        key(200, doom.A)
+        for button in doom.DOWN, doom.A:
+            key(201, button)
+        self.assertIn('MODE        COOPERATIVE', screen(201))
+        key(200, doom.B)  # its creator closes it
+        self.assertIn('+ CREATE A GAME\n\n', screen(201))
+        key(201, doom.A)
+        self.assertIn('LEVEL       59', screen(201))
+        key(201, doom.DOWN)
+        key(201, doom.RIGHT)
+        for button in doom.DOWN, doom.A:
+            key(200, button)
+        key(200, doom.B)  # leaves
+        self.assertIn('1 OF 2', screen(201))
+        key(200, doom.DOWN)
+        key(200, doom.A)
+        heard(200), heard(201)
+        key(201, doom.START)
+        self.assertEqual([heard(n)[0][:7] for n in (201, 200)], [bytes([0xD1, i, 2, rules.DOOM_DELAY, 1, 59, 2]) for i in (0, 1)])
         for n, check in (200, 1), (201, 2):  # the games no longer agree
+            say(n, 0xE1, 1)
+        for n, check in (200, 1), (201, 2):
             say(n, 0xEE, 0, check, 0, 0)
-        self.assertEqual([heard(n) for n in coop], [[b'\xd3\x02'], [b'\xd3\x02'], []])
-        now[0] += 5
-        three = players(3, doom.DEATHMATCH, 60)
-        for _ in range(rules.DOOM_GATHER):  # these stay on the line, players 101 to 107 don't
-            for n in (*three, 100):
-                d.feed(('10.0.5.1', n), b'PING_SHIRO')
-            self.assertEqual(out[('10.0.5.1', 60)], [b'PONG_SHIRO'])
-            out.pop(('10.0.5.1', 60))
+        self.assertEqual([heard(n)[-1] for n in (200, 201)], [b'\xd3\x02'] * 2)
+
+        enter(60, b'EVE')
+        key(60, doom.B)  # hangs up
+        self.assertEqual(heard(60)[-1], b'\xd3\x01')
+        for _ in range(rules.DOOM_LOST + 2):  # player 100 stays on the line, 101 to 107 don't
+            d.feed(('10.0.5.1', 100), b'PING_SHIRO')
+            self.assertEqual(out[('10.0.5.1', 100)].count(b'PONG_SHIRO'), 1)
+            out.pop(('10.0.5.1', 100))
             now[0] += 1
-        for n in three[1:]:
-            out.pop(('10.0.5.1', n))
-        self.assertIn(b'\xd3\x01', b''.join(out.pop(('10.0.5.1', 100))))  # so that game is over
-        say(60, *seq[60][0][:9])  # hello again
-        self.assertEqual([heard(n)[0][:3] for n in three], [bytes([0xD1, i, 3]) for i in range(3)])
-        for bad in (0xE0, 1, 3, 5, 2, 0, 0, 0, 0), (0xE0, 1, 2, 60, 2, 0, 0, 0, 0), (0xE0, 2, 2, 5, 2, 0, 0, 0, 0):
-            d.join(('10.0.5.1', 90), 'token')
-            seq.pop(90, None)
-            say(90, *bad)
-            self.assertIsNone(d.consoles['10.0.5.1', 90].game)
+        self.assertEqual(list(d.consoles), [('10.0.5.1', 100)])
+        enter(90)
+        d.join(('10.0.5.1', 91), 'token')
+        say(91, 0xE0, 1, *[2] * 19)  # another version
+        self.assertIsNone(d.consoles['10.0.5.1', 91].hello)
+        self.assertIn('1 CONNECTED', screen(90))
 
     def test_doom_call(self):
         """From the dialed number to the game, over the relay's socket."""
@@ -492,13 +571,41 @@ class Zone(unittest.TestCase):
                 for _ in 0, 1:  # the first MATCH may get lost
                     u.sendto(b'HELLO ' + body.split()[2].encode(), relay)
                     self.assertEqual(u.recv(64), b'MATCH')
-                u.sendto(doom.seal([0xE0, 1, 1, 1, 0, 0, 0, 0, n]) + doom.DATA + b'0', relay)
-            self.assertEqual([u.recv(99)[:3] for u in (a, b)], [b'\xd1\0\x02', b'\xd1\x01\x02'])
+                u.sendto(doom.seal([0xE0, 2, 1, 1, 0, 0, 0, 0, n, *bytes(12)]) + doom.DATA + b'0', relay)
+                self.assertEqual(u.recv(999)[:2], b'\xd4\0')
+            for n, u, button in (1, a, doom.A), (1, b, doom.DOWN), (2, b, doom.A), (2, a, doom.START):
+                u.sendto(doom.seal([0xE2, button >> 8, button & 255]) + doom.DATA + str(n).encode(), relay)
+                time.sleep(.1)
+            for u, start in (a, b'\xd1\0\x02'), (b, b'\xd1\x01\x02'):
+                while not u.recv(999).startswith(start):
+                    pass
+            hello = doom.seal([0xE0, 2, 1, 1, 0, 0, 0, 0, 0, *bytes(12)])  # a quits: both are in the lobby again, and play again
+            a.sendto(hello + doom.DATA + b'3', relay)
+            while b.recv(999)[:2] != b'\xd3\x01':
+                pass
+            b.sendto(hello + doom.DATA + b'3', relay)
+            for n, u, button in (4, a, doom.A), (4, b, doom.DOWN), (5, b, doom.A), (5, a, doom.START):
+                time.sleep(.1)
+                u.sendto(doom.seal([0xE2, button >> 8, button & 255]) + doom.DATA + str(n).encode(), relay)
+            for u, start in (a, b'\xd1\0\x02'), (b, b'\xd1\x01\x02'):
+                while not u.recv(999).startswith(start):
+                    pass
+            a.sendto(doom.seal([0xE3, 2, 4]) + doom.DATA + b'6', relay)  # a has an error: b hears at once, both go on
+            while b.recv(999)[:2] != b'\xd3\x01':
+                pass
+            for n, u, button in (7, a, doom.A), (7, b, doom.DOWN), (8, b, doom.A), (8, a, doom.START):
+                if n == 7:
+                    u.sendto(hello + doom.DATA + b'%d' % n, relay)
+                time.sleep(.1)
+                u.sendto(doom.seal([0xE2, button >> 8, button & 255]) + doom.DATA + b'%d' % (n + 2), relay)
+            for u, start in (a, b'\xd1\0\x02'), (b, b'\xd1\x01\x02'):
+                while not u.recv(999).startswith(start):
+                    pass
             u1 = self.hub.matchmaker.dial('10.0.5.9', '00081')  # another game from the same port
             a.sendto(b'HELLO ' + u1.encode(), relay)
             time.sleep(.2)
             self.assertNotIn(a.getsockname(), [c for c in self.hub.relays.pairs])
-            b.recv(99)  # the start again
+            b.recv(999)  # the start again
             self.assertEqual(b.recv(99)[:2], b'\xd3\x01')
 
     def test_lobby_of_any_name_discs(self):

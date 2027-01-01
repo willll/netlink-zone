@@ -24,7 +24,7 @@ class and function.
 | `lobby.py` | what the pages do: `GameLobby` (players known by address), `PlayerLobby` (by their bridge's key) |
 | `web.py`, `irc.py`, `relay.py`, `control.py` | one protocol each |
 | `pages.py`, `programs.py` | the HTML; what the lobby's links send a Saturn |
-| `doom.py` | the server of Doom's games, for the calls to `00091`; only the relay's thread uses it, so without the lock |
+| `doom.py` | the lobby and the server of Doom's games, for the calls to `00091`; only the relay's thread uses it, so without the lock |
 | `twocallers.py`, `ppp.py` | the experiment for two players who both dial |
 | `server.py` | `Hub`: the only place that chooses and connects the parts |
 

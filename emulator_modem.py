@@ -191,8 +191,32 @@ def race(modem, code):
     log(f'game ended: {exchange(modem, peer, game_socket(port))}')
 
 
-def relayed(modem, relay, token, timeout=120):
-    """A game call the zone relays: HELLO every second until the opponent is there too, then the game."""
+def rung(modem, call):
+    """Rings a game that waits on the line, as the bridge: RING, or DIAL for one that is to call. True once it answers ATA."""
+    modem.settimeout(5)
+    got = b''
+    try:
+        for _ in range(5):
+            modem.sendall(b'\r\nDIAL\r\n' if call else b'\r\nRING\r\n')
+            try:
+                while b'ata\r' not in got.lower():
+                    more = modem.recv(1)
+                    if not more:
+                        return False
+                    got += more
+            except socket.timeout:
+                continue
+            time.sleep(0.5)  # the game starts to listen for CONNECT
+            modem.sendall(b'\r\nCONNECT 14400\r\n')
+            return True
+        return False
+    finally:
+        modem.settimeout(None)
+
+
+def relayed(modem, relay, token, ring=False, timeout=120):
+    """A game call the zone relays: HELLO every second until the opponent is there too, then the game.
+    @param ring whether the game waits to be rung then"""
     u = game_socket()
     last, end = 0, time.time() + timeout
     log(f'game: waiting for the opponent on the zone relay {relay[0]}:{relay[1]}')
@@ -204,7 +228,11 @@ def relayed(modem, relay, token, timeout=120):
             u.sendto(b'HELLO ' + token.encode(), relay)
             last = time.time()
         r, _, _ = select.select([u], [], [], 0.2)
-        if r and u.recvfrom(2048) == (b'MATCH', relay):
+        got = u.recvfrom(2048) if r else None
+        if got in ((b'MATCH', relay), (b'MATCH CALL', relay)):
+            if ring and not rung(modem, got[0] == b'MATCH CALL'):
+                u.close()
+                return log('game: no answer to the ring')
             log('game: opponent there, playing')
             return log(f'game ended: {exchange(modem, relay, u)}')
     u.close()
@@ -245,8 +273,9 @@ def serve(modem, a):
     number = read_dial(modem)
     log(f'call to {number!r}')
     answer = (ask_zone(a.zone, a.peer, number) or '').split() if number is not None else []  # '': empty box
-    if len(answer) == 3 and answer[0] == 'relay' and answer[1].isdigit():
-        relayed(modem, (socket.gethostbyname(urllib.parse.urlsplit(a.zone).hostname), int(answer[1])), answer[2])
+    if answer[3:] in ([], ['ring']) and answer[:1] == ['relay'] and len(answer) > 2 and answer[1].isdigit():
+        relayed(modem, (socket.gethostbyname(urllib.parse.urlsplit(a.zone).hostname), int(answer[1])), answer[2],
+                len(answer) == 4)
     elif number in ('0', '00') or (number or '').startswith('#') and number.endswith('#') and '*' in number:
         race(modem, number)
     else:

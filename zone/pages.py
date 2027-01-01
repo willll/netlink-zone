@@ -17,12 +17,20 @@ def chat_links(ip, irc_port, game):
     ]
 
 
-## The frame of every page for the games' own browser, which knows HTML 3.
-PAGE = '''<HTML><HEAD><TITLE>{title}</TITLE></HEAD>
-<BODY BGCOLOR="#000040" TEXT="#FFFFFF" LINK="#FFFF00" VLINK="#FFCC00">
-<CENTER><FONT SIZE=6>{title}</FONT></CENTER>
-{body}
-<P><A HREF="file://netlink.htm">Back to the game's NetLink menu</A></P>
+def picture(name, width, height, alt):
+    """One of the original Zone's pictures. They are on the US game discs, and the browser takes them from there: nothing
+    to download, and none of Sega's files here. Any other browser shows alt."""
+    return f'<IMG SRC="file://{name}.gif" WIDTH={width} HEIGHT={height} BORDER=0 ALT="{alt}">'
+
+
+## The frame of every page for the games' own browser, which knows HTML 3. Black, as the discs' own NetLink menu.
+PAGE = f'''<HTML><HEAD><TITLE>{{title}}</TITLE></HEAD>
+<BODY BGCOLOR="#000000" TEXT="#FFFFFF" LINK="#66AAFF" VLINK="#FFAA33">
+<CENTER><TABLE BORDER=0 WIDTH=576><TR><TD ALIGN=CENTER>{picture('zone', 324, 88, 'NetLink Zone')}
+<TD ALIGN=CENTER>{picture('gamesmal', 180, 88, '')}</TABLE>
+<FONT SIZE=5 COLOR="#FFAA33"><B>{{title}}</B></FONT></CENTER>
+{{body}}
+<P><A HREF="file://netlink.htm">{picture('home_b', 226, 27, '')}<BR>Back to the game's NetLink menu</A></P>
 </BODY></HTML>
 '''
 
@@ -58,13 +66,13 @@ def lobby_page(game, ip, irc_port, players, games=(), note='', name=''):
 <FORM ACTION="name" METHOD="GET">Your name, for the other players:
 <INPUT TYPE="text" NAME="n" SIZE="16" MAXLENGTH="16" VALUE="{html.escape(name)}">
 <INPUT TYPE="submit" VALUE="Save"></FORM>
-<P>To play, join a game, or open one for your opponent to join.</P>
+<P>{picture('tip_b', 226, 27, '')}<BR>To play, join a game, or open one for your opponent to join.</P>
 {lines}
 <P><A HREF="index.html">Refresh</A></P>
 <P><A HREF="create"><FONT SIZE=5>Open a game</FONT></A></P>
 {WAIT_LINK}{DIAL_LINK}
 <P>This Dial calls the first player who waits. To choose one, pick their name above.</P>
-<P><A HREF="{html.escape(url)}"><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
+<P><A HREF="{html.escape(url)}">{picture('chat_b', 226, 27, '')}<BR><FONT SIZE=5>Enter the chat</FONT></A> ({players} online)</P>
 <P><A HREF="test.html">Chat does not open? Try other link formats</A></P>''')
 
 
