@@ -1,7 +1,7 @@
 # NetLink Zone
 
-A community stand-in for the online lobby of the Sega Saturn NetLink games (Daytona USA CCE NetLink Edition,
-Sega Rally Championship Plus, Saturn Bomberman, Duke Nukem 3D, Virtual On). The original service at `www.sega.com/netlink/lobby/...` shut down long ago.
+A community stand-in for the online lobby of the Sega Saturn NetLink games, and a way to play the Japanese SegaNet games and Doom
+over the modem: see the [supported games](#supported-games). The original service at `www.sega.com/netlink/lobby/...` shut down long ago.
 
 ```sh
 python3 netlink_zone.py --ip <IPv4 address of this machine, as the Saturns reach it>
@@ -14,6 +14,46 @@ python3 netlink_zone.py --ip <IPv4 address of this machine, as the Saturns reach
 | [Patching Doom](docs/doom.md) | Doom over the modem, for 2 to 8 players |
 | [Debugging](docs/debug.md) | calls that don't meet, freezes, the log |
 | [Architecture](docs/architecture.md) | changing the code; `make docs` makes its documentation |
+
+## Supported games
+
+16 discs. Four games are in both lists: their US and Japanese discs don't play with each other.
+
+**US NetLink discs**: the original disc, no patch, 2 consoles. Players meet in the [lobby](#games) that the game's own browser opens.
+
+| Game | Tried |
+|---|---|
+| Daytona USA CCE NetLink Edition | **raced on two real Saturns** |
+| Duke Nukem 3D | **played on two real Saturns** |
+| Saturn Bomberman | **played on two real Saturns** |
+| Sega Rally Championship Plus | two real Saturns connected; a whole race is not confirmed |
+| Virtual On | not tried |
+
+**Japanese SegaNet discs**: a patched copy, 2 consoles. No lobby: [Challenge](#japanese-seganet-games) finds the other player. Each
+game's page tells how to patch it.
+
+| Game | Number | Tried |
+|---|---|---|
+| [Virtua Fighter Remix](docs/seganet/virtua-fighter-remix.md) | 81 | connected in two emulators; no match played to its end |
+| [Puzzle Bobble 3](docs/seganet/puzzle-bobble-3.md) | 82 | **played on two real Saturns**, Japanese and US modem |
+| [Daytona USA Circuit Edition](docs/seganet/daytona-usa-circuit-edition.md) | 83 | connected in two emulators; no match played to its end |
+| [DecAthlete](docs/seganet/decathlete.md) | 84 | connected in two emulators; no match played to its end |
+| [Virtual On](docs/seganet/virtual-on.md) | 85 | connected in two emulators; no match played to its end |
+| [Puyo Puyo Sun](docs/seganet/puyo-puyo-sun.md) | 86 | connected in two emulators; no match played to its end |
+| [Saturn Bomberman](docs/seganet/saturn-bomberman.md) | 87 | connected in two emulators; no match played to its end |
+| [Sega Rally Championship Plus](docs/seganet/sega-rally-championship-plus.md) | 88 | connected in two emulators; no match played to its end |
+| [Sega Worldwide Soccer '98](docs/seganet/sega-worldwide-soccer-98.md) | 89 | two emulators, up to the kick-off |
+| [Shadows of the Tusk](docs/seganet/shadows-of-the-tusk.md) | 90 | two emulators, up to the players' names |
+
+**Japanese Doom disc**: a patched copy, 2 to 8 consoles, with a [lobby](#doom-2-to-8-players) on the Saturn's screen.
+
+| Game | Number | Tried |
+|---|---|---|
+| [Doom](docs/doom.md) | 91 | **played on two real Saturns**, Japanese and US modem, with an emulated third; 4 to 8 players in emulators only |
+
+Not supported: Japanese SegaNet discs without the patch, and Sega Touring Car, which has no XBAND files to patch.
+
+## The server
 
 Python, standard library only. `netlink_zone.py` runs three servers:
 

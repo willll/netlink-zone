@@ -138,15 +138,18 @@ def games_page(rooms, doom_games=(), doom_free=()):
         doom += f'<LI>In the lobby: {html.escape(", ".join(doom_free))}\n'
     seganet = ''.join(f'<LI><A HREF="{a}">{html.escape(t)}</A>\n' for t, a in SEGANET_GUIDES.items())
     doom = f'<UL>\n{doom}</UL>' if doom else '<P>Nobody is in the lobby right now.</P>'
-    return PAGE.format(title='NetLink Zone', body=f'''<P>Pick your game:</P>
+    return PAGE.format(title='NetLink Zone', body=f'''<P><FONT SIZE=5><B>US NetLink discs</B></FONT></P>
+<P>The original disc, no patch, 2 players. Pick your game:</P>
 <UL>
 {links}</UL>
-<P><FONT SIZE=5><B>Doom</B></FONT></P>
+<P><FONT SIZE=5><B>Japanese Doom disc</B></FONT></P>
+<P>A patched copy, 2 to 8 players.</P>
 {doom}
-<P>To play, start the Japanese Doom disc with the modem patch, choose Challenge, then Yes. You create and join games there, on
+<P>To play, start the patched disc, choose Challenge, then Yes. You create and join games there, on
 the Saturn's screen. On a PC: <A HREF="{DOOM_GUIDE}">how to patch the disc</A>.</P>
-<P><FONT SIZE=5><B>Japanese SegaNet games</B></FONT></P>
-<P>They need a patched disc too. They have no lobby here: choose Challenge, then Yes. On a PC, how to patch each:</P>
+<P><FONT SIZE=5><B>Japanese SegaNet discs</B></FONT></P>
+<P>A patched copy, 2 players; they don't play with the US discs. To play, choose Challenge, then Yes. On a PC, how to
+patch each:</P>
 <UL>
 {seganet}</UL>''')
 

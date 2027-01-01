@@ -7,24 +7,9 @@
 
 ## Which games need a patched disc?
 
-| Game | Disc | Number | Tried |
-|---|---|---|---|
-| Daytona USA CCE, Sega Rally, Duke Nukem 3D, Saturn Bomberman, Virtual On (US NetLink) | the original | | see the [README](../README.md) |
-| [Virtua Fighter Remix (Japan, SegaNet)](../docs/seganet/virtua-fighter-remix.md) | patched | 81 | two emulators |
-| [Puzzle Bobble 3 for SegaNet](../docs/seganet/puzzle-bobble-3.md) | patched | 82 | real Saturns, Japanese and US modem |
-| [Daytona USA Circuit Edition (Japan)](../docs/seganet/daytona-usa-circuit-edition.md) | patched | 83 | two emulators |
-| [DecAthlete for SegaNet](../docs/seganet/decathlete.md) | patched | 84 | two emulators |
-| [Virtual On for SegaNet](../docs/seganet/virtual-on.md) | patched | 85 | two emulators |
-| [Puyo Puyo Sun for SegaNet](../docs/seganet/puyo-puyo-sun.md) | patched | 86 | two emulators |
-| [Saturn Bomberman (Japan, SegaNet)](../docs/seganet/saturn-bomberman.md) | patched | 87 | two emulators |
-| [Sega Rally Championship Plus (Japan)](../docs/seganet/sega-rally-championship-plus.md) | patched | 88 | two emulators |
-| [Sega Worldwide Soccer '98 (Japan)](../docs/seganet/sega-worldwide-soccer-98.md) | patched | 89 | two emulators, up to the kick-off |
-| [Shadows of the Tusk](../docs/seganet/shadows-of-the-tusk.md) | patched | 90 | two emulators, up to the players' names |
-| Doom (Japan) | patched another way, see [its guide](../docs/doom.md) | 91 | real Saturns, Japanese and US modem |
-
-Each game's page has its disc's details and the commands for it.
-
-In emulators, no match was played to its end. Sega Touring Car has no XBAND files on its disc, so this patch can't work.
+The US NetLink discs need none. The ten Japanese SegaNet discs and the Japanese Doom disc do: the
+[list of supported games](../README.md#supported-games) has each game's number, how far it was tried, and a link to its page with the
+commands.
 
 ## Patching a disc
 
@@ -42,7 +27,7 @@ make disc IN="$HOME/discs/Puyo Puyo Sun for SegaNet (Japan).zip" LIBRARY="$HOME/
           OUT="$HOME/discs/Puyo Puyo Sun, any name" GAME=86
 ```
 
-or without make: `python3 disc/patch_disc.py <.cue or .zip> <library> <new folder> 86`. `GAME` is the number in the table: only
+or without make: `python3 disc/patch_disc.py <.cue or .zip> <library> <new folder> 86`. `GAME` is the game's [number](../README.md#supported-games): only
 discs with the same number meet. It takes under a minute, reads the original without changing it, and never writes into a folder
 that exists. Before it writes anything it reads the patched track again as a console would, and checks that every file of the
 game itself is unchanged.
