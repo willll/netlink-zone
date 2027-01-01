@@ -10,17 +10,19 @@
 | Game | Disc | Number | Tried |
 |---|---|---|---|
 | Daytona USA CCE, Sega Rally, Duke Nukem 3D, Saturn Bomberman, Virtual On (US NetLink) | the original | | see the [README](../README.md) |
-| Virtua Fighter Remix (Japan, SegaNet) | patched | 81 | two emulators |
-| Puzzle Bobble 3 for SegaNet | patched | 82 | real Saturns, Japanese and US modem |
-| Daytona USA Circuit Edition (Japan) | patched | 83 | two emulators |
-| DecAthlete for SegaNet | patched | 84 | two emulators |
-| Virtual On for SegaNet | patched | 85 | two emulators |
-| Puyo Puyo Sun for SegaNet | patched | 86 | two emulators |
-| Saturn Bomberman (Japan, SegaNet) | patched | 87 | two emulators |
-| Sega Rally Championship Plus (Japan) | patched | 88 | two emulators |
-| Sega Worldwide Soccer '98 (Japan) | patched | 89 | two emulators, up to the kick-off |
-| Shadows of the Tusk | patched | 90 | two emulators, up to the players' names |
+| [Virtua Fighter Remix (Japan, SegaNet)](../docs/seganet/virtua-fighter-remix.md) | patched | 81 | two emulators |
+| [Puzzle Bobble 3 for SegaNet](../docs/seganet/puzzle-bobble-3.md) | patched | 82 | real Saturns, Japanese and US modem |
+| [Daytona USA Circuit Edition (Japan)](../docs/seganet/daytona-usa-circuit-edition.md) | patched | 83 | two emulators |
+| [DecAthlete for SegaNet](../docs/seganet/decathlete.md) | patched | 84 | two emulators |
+| [Virtual On for SegaNet](../docs/seganet/virtual-on.md) | patched | 85 | two emulators |
+| [Puyo Puyo Sun for SegaNet](../docs/seganet/puyo-puyo-sun.md) | patched | 86 | two emulators |
+| [Saturn Bomberman (Japan, SegaNet)](../docs/seganet/saturn-bomberman.md) | patched | 87 | two emulators |
+| [Sega Rally Championship Plus (Japan)](../docs/seganet/sega-rally-championship-plus.md) | patched | 88 | two emulators |
+| [Sega Worldwide Soccer '98 (Japan)](../docs/seganet/sega-worldwide-soccer-98.md) | patched | 89 | two emulators, up to the kick-off |
+| [Shadows of the Tusk](../docs/seganet/shadows-of-the-tusk.md) | patched | 90 | two emulators, up to the players' names |
 | Doom (Japan) | patched another way, see [its guide](../docs/doom.md) | 91 | real Saturns, Japanese and US modem |
+
+Each game's page has its disc's details and the commands for it.
 
 In emulators, no match was played to its end. Sega Touring Car has no XBAND files on its disc, so this patch can't work.
 
@@ -53,7 +55,8 @@ backups. The copy contains Sega's files: it is for you, not for publishing.
 The console needs a bridge with `netlink_zone` set. In the game's XBAND menu, choose any name, then Challenge. The disc dials
 `000` and the number, and stays on the line until somebody else plays the same game: up to 8 minutes in the game, but the zone
 gives up on a call it has not heard for 2 minutes. To play one particular person, use the Lobby link on your bridge's page.
-"MISSING LOCAL VALUE!" on the screen with both names is normal: that build has no statistics to show.
+"MISSING LOCAL VALUE!" on the screen with both names is normal: that build has no statistics to show. Hold START while the disc
+starts to play without the modem, except with Virtua Fighter Remix (tried in an emulator).
 
 ### What is changed
 

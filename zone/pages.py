@@ -2,13 +2,16 @@
 import html
 import re
 
-from .rules import ROOM_TITLES
+from .rules import DOOM, ROOM_TITLES, TITLES
 
 
 ## Where the zone has the pictures for browsers without the disc.
 PICTURES = '/netlink/pictures/'
 ## How to make the Doom disc.
 DOOM_GUIDE = 'https://github.com/willll/netlink-zone/blob/main/docs/doom.md'
+## How to make the SegaNet discs: {title: address}.
+SEGANET_GUIDES = {t: 'https://github.com/willll/netlink-zone/blob/main/docs/seganet/'
+                  + re.sub('[^a-z0-9]+', '-', t.lower()) + '.md' for n, t in TITLES.items() if n != DOOM[3:]}
 
 
 def title(game):
@@ -38,7 +41,8 @@ def picture(name, width, height, alt):
 
 
 def elsewhere(page, pictures):
-    """page for a browser without the disc, which may not open file://: the pictures come from the zone, or are left out.
+    """A page for a browser without the disc, which may not open file://: the pictures come from the zone, or are left out.
+    @param page its HTML
     @param pictures the names of those that the zone has
     """
     return re.sub(r'<IMG SRC="file://(\w+)\.gif"(.*?) ALT="(.*?)">',
@@ -121,7 +125,8 @@ def games_page(rooms, doom_games=(), doom_free=()):
     """For a page request the zone can't tie to a game: the lobbies it has. Doom's is on the consoles' screens: here one only
     sees who is there.
     @param rooms the names of the chat's rooms
-    @param doom_games and doom_free Doom.status()
+    @param doom_games Doom.status()'s first part: the games
+    @param doom_free its second part: the names in the lobby
     """
     links = ''.join(f'<LI><A HREF="/netlink/lobby/{html.escape(r[1:])}/index.html">{title(r[1:])}</A>\n'
                     for r in rooms if r[0] == '#')
@@ -131,6 +136,7 @@ def games_page(rooms, doom_games=(), doom_free=()):
         doom += f"<LI>{html.escape(names[0])}'s game, {mode}, level {level}: <B>{state}</B> ({html.escape(', '.join(names))})\n"
     if doom_free:
         doom += f'<LI>In the lobby: {html.escape(", ".join(doom_free))}\n'
+    seganet = ''.join(f'<LI><A HREF="{a}">{html.escape(t)}</A>\n' for t, a in SEGANET_GUIDES.items())
     doom = f'<UL>\n{doom}</UL>' if doom else '<P>Nobody is in the lobby right now.</P>'
     return PAGE.format(title='NetLink Zone', body=f'''<P>Pick your game:</P>
 <UL>
@@ -138,7 +144,11 @@ def games_page(rooms, doom_games=(), doom_free=()):
 <P><FONT SIZE=5><B>Doom</B></FONT></P>
 {doom}
 <P>To play, start the Japanese Doom disc with the modem patch, choose Challenge, then Yes. You create and join games there, on
-the Saturn's screen. On a PC: <A HREF="{DOOM_GUIDE}">how to patch the disc</A>.</P>''')
+the Saturn's screen. On a PC: <A HREF="{DOOM_GUIDE}">how to patch the disc</A>.</P>
+<P><FONT SIZE=5><B>Japanese SegaNet games</B></FONT></P>
+<P>They need a patched disc too. They have no lobby here: choose Challenge, then Yes. On a PC, how to patch each:</P>
+<UL>
+{seganet}</UL>''')
 
 
 def players_page(rows, key):

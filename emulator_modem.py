@@ -216,7 +216,11 @@ def rung(modem, call):
 
 def relayed(modem, relay, token, ring=False, timeout=120):
     """A game call the zone relays: HELLO every second until the opponent is there too, then the game.
-    @param ring whether the game waits to be rung then"""
+    @param modem the emulator's connection
+    @param relay the zone's address and port
+    @param token what names the game in HELLO
+    @param ring whether the game waits to be rung then
+    @param timeout seconds to wait for the opponent"""
     u = game_socket()
     last, end = 0, time.time() + timeout
     log(f'game: waiting for the opponent on the zone relay {relay[0]}:{relay[1]}')

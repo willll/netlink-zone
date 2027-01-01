@@ -1,0 +1,60 @@
+# Patching Daytona USA Circuit Edition for the modem
+
+Makes a copy of your Japanese SegaNet disc that plays over the Japanese or the US modem, by way of the zone, under any player
+name. Tried between two emulators: the consoles connected and reached the game. No match was played to its end, and it was not tried on real Saturns.
+
+## Your disc
+
+| | |
+|---|---|
+| Product number, version | GS-9100, V1.001 |
+| Date in the disc's header | 4 December 1996 |
+| Tracks | 31 |
+| MD5 of track 1, 2352 bytes a sector | `77465eb1be6cdd2981cfbf8bd3b859da` |
+| Number at the zone | 83 |
+
+With the same MD5, it is the disc this was tried with. Another one may work too: the program checks what it needs, and says so if not.
+
+## Patch it
+
+You need Python 3.9 or later, 651 MB of room, **an image of your own original disc** (a raw `.cue` with its `.bin` files, or a
+`.zip` of them) and **Sega's developer library**, the folder `netlink/h2h/library` of the Sega DTS CD of November 1996. Neither
+is in this repository. In the folder `patch`, with your own paths:
+
+```sh
+make disc GAME=83 IN="$HOME/discs/Daytona USA - Circuit Edition (Japan).zip" \
+          LIBRARY="$HOME/dts/netlink/h2h/library" OUT="$HOME/discs/Daytona USA - Circuit Edition (Japan) - any name"
+```
+
+Without `make`:
+
+```sh
+python3 disc/patch_disc.py "$HOME/discs/Daytona USA - Circuit Edition (Japan).zip" \
+        "$HOME/dts/netlink/h2h/library" "$HOME/discs/Daytona USA - Circuit Edition (Japan) - any name" 83
+```
+
+It only reads the original, takes a few seconds, and ends with `done:` and the name of the new `.cue`. Copy the new folder to your
+optical drive emulator, or write its `.cue` to a CD-R in disc-at-once mode. The copy contains the game and Sega's files: it is for
+you, not for publishing.
+
+## Play
+
+Every player needs a copy patched with the number 83, a modem, and a bridge [that points at the zone](../deploy.md#point-the-bridges-at-it).
+
+1. Start the disc and wait for the XBAND logo: it takes longer than the plain game. Press a button.
+2. Choose a player and type any name.
+3. Choose **Challenge**, then **Yes**. The disc dials `00083` and waits for somebody with the same game: the first two meet.
+   After 2 minutes without an opponent, choose Challenge again.
+
+To play one particular person, both pick each other first, with the Lobby link on the page of your bridge. "MISSING LOCAL VALUE!"
+on the screen with both names is normal.
+
+To play without the modem, hold **START** while the disc starts, until the game appears (tried in
+an emulator).
+
+## Good to know
+
+- The US NetLink disc of Daytona USA needs no patch, but plays through [the zone's lobby](../../README.md): the two discs don't meet.
+
+An error message, or no connection? See [If it does not work](../../patch/README.md#if-it-does-not-work), which also tells what the patch
+changes.

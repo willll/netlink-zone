@@ -10,7 +10,7 @@ python3 netlink_zone.py --ip <IPv4 address of this machine, as the Saturns reach
 | Guide | For |
 |---|---|
 | [Deploying](docs/deploy.md) | a server of your own: ports, service, bridges, control page |
-| [Patching discs](patch/README.md) | the Japanese SegaNet games, and the program sent to a waiting Saturn |
+| [Patching discs](patch/README.md) | the Japanese SegaNet games, a page for each, and the program sent to a waiting Saturn |
 | [Patching Doom](docs/doom.md) | Doom over the modem, for 2 to 8 players |
 | [Debugging](docs/debug.md) | calls that don't meet, freezes, the log |
 | [Architecture](docs/architecture.md) | changing the code; `make docs` makes its documentation |

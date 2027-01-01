@@ -1,0 +1,56 @@
+# Patching Shadows of the Tusk for the modem
+
+Makes a copy of your Japanese SegaNet disc that plays over the Japanese or the US modem, by way of the zone, under any player
+name. Tried between two emulators, up to the players' names. No match was played to its end, and it was not tried on real Saturns.
+
+## Your disc
+
+| | |
+|---|---|
+| Product number, version | T-14319G, V1.001 |
+| Date in the disc's header | 15 January 1998 |
+| Tracks | 2 |
+| MD5 of track 1, 2352 bytes a sector | `16b7f7e39f8fabbbeadbf714b2d72945` |
+| Number at the zone | 90 |
+
+With the same MD5, it is the disc this was tried with. Another one may work too: the program checks what it needs, and says so if not.
+
+## Patch it
+
+You need Python 3.9 or later, 91 MB of room, **an image of your own original disc** (a raw `.cue` with its `.bin` files, or a
+`.zip` of them) and **Sega's developer library**, the folder `netlink/h2h/library` of the Sega DTS CD of November 1996. Neither
+is in this repository. In the folder `patch`, with your own paths:
+
+```sh
+make disc GAME=90 IN="$HOME/discs/Shadows of the Tusk (Japan).zip" \
+          LIBRARY="$HOME/dts/netlink/h2h/library" OUT="$HOME/discs/Shadows of the Tusk (Japan) - any name"
+```
+
+Without `make`:
+
+```sh
+python3 disc/patch_disc.py "$HOME/discs/Shadows of the Tusk (Japan).zip" \
+        "$HOME/dts/netlink/h2h/library" "$HOME/discs/Shadows of the Tusk (Japan) - any name" 90
+```
+
+It only reads the original, takes a few seconds, and ends with `done:` and the name of the new `.cue`. Copy the new folder to your
+optical drive emulator, or write its `.cue` to a CD-R in disc-at-once mode. The copy contains the game and Sega's files: it is for
+you, not for publishing.
+
+## Play
+
+Every player needs a copy patched with the number 90, a modem, and a bridge [that points at the zone](../deploy.md#point-the-bridges-at-it).
+
+1. Start the disc and wait for the XBAND logo: it takes longer than the plain game. Press a button.
+2. Choose a player and type any name.
+3. Choose **Challenge**, then **Yes**. The disc dials `00090` and waits for somebody with the same game: the first two meet.
+   After 2 minutes without an opponent, choose Challenge again.
+
+To play one particular person, both pick each other first, with the Lobby link on the page of your bridge. "MISSING LOCAL VALUE!"
+on the screen with both names is normal.
+
+To play without the modem, hold **START** while the disc starts, until the game appears (tried in
+an emulator).
+
+An error message, or no connection? See [If it does not work](../../patch/README.md#if-it-does-not-work), which also tells what the patch
+changes.

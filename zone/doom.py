@@ -30,8 +30,9 @@ ROWS, COLUMNS, AT_ONCE = 22, 32, 3
 ## Buttons, as the console reports them.
 RIGHT, LEFT, DOWN, UP, START, A, C, B, PAGE_RIGHT, PAGE_LEFT = (0x8000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100,
                                                                 0x0080, 0x0008)
-## The game's levels, and its names for the difficulties.
+## The game's levels.
 LEVELS = 59
+## Its names for the difficulties.
 SKILLS = 'I AM A WIMP', 'NOT TOO ROUGH', 'HURT ME PLENTY', 'ULTRA VIOLENCE'
 ## Open games on the lobby's screen. shortcut: more are not shown; let the list scroll once that happens.
 GAMES_SHOWN = 6

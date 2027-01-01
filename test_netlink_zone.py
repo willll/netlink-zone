@@ -1,7 +1,9 @@
 """python3 -m unittest -v   (starts both servers on free local ports)"""
 import base64
+import html
 import io
 import json
+import os
 import random
 import socket
 import struct
@@ -585,6 +587,16 @@ class Zone(unittest.TestCase):
         say(91, 0xE0, 1, *[2] * 19)  # another version
         self.assertIsNone(d.consoles['10.0.5.1', 91].hello)
         self.assertIn('1 CONNECTED', screen(90))
+
+    def test_each_seganet_game_has_its_guide(self):
+        page = pages.games_page([])
+        for number, title in rules.TITLES.items():
+            if number != rules.DOOM[3:]:
+                address = pages.SEGANET_GUIDES[title]
+                self.assertIn(f'<A HREF="{address}">{html.escape(title)}</A>', page)
+                guide = os.path.join(os.path.dirname(os.path.abspath(__file__)), address.split('/main/')[1])
+                with open(guide, encoding='utf-8') as f:
+                    self.assertIn(f'make disc GAME={number} ', f.read())
 
     def test_doom_call(self):
         """From the dialed number to the game, over the relay's socket."""

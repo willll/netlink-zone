@@ -37,7 +37,8 @@ class and function.
   nobody. `matchmaker.py` can be tested without a socket.
 - **No global state** but the log.
 - **A new page of the lobby** is a `page_...` method and a line in `Lobby.PAGES`. **A new chat command** is a `do_...` method.
-  **A new button** of the control page is a line in `ControlSite.actions`. **A new SegaNet game** is a line in `rules.TITLES`.
+  **A new button** of the control page is a line in `ControlSite.actions`. **A new SegaNet game** is a line in `rules.TITLES`
+  and a page in `docs/seganet`, named after its title.
 
 ## What a call goes through
 
