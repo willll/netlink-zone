@@ -3,17 +3,13 @@
 Makes a copy of your Japanese Doom disc for 2 to 8 players over the modem, by way of the zone. The same copy still plays alone and
 with the link cable. Every player needs a copy made from the same version of the patch.
 
-**Not complete yet:** the folder `modem` and the program `tools/ssp_patch.py` of step 2 are not in this repository, nor anywhere
-else to download. Without them, only who already has them can follow this guide.
-
 ## What you need
 
 1. **An image of your own original disc**, *Doom* for the Japanese Saturn: a raw `.cue` with its `.img` or `.bin` (2352 bytes a
    sector). Not an `.iso`: it has no music tracks.
 2. **The [fix patch v0.3](https://segaxtreme.net/resources/doom-fix-patch.287/)** by fafling, free at SegaXtreme: the modem patch
-   builds on it. It may not be sold, nor may discs made with it. Unpack it, and put the modem patch's `modem` folder and
-   `tools/ssp_patch.py` in there.
-3. **This repository**, for `patch/disc/xband.py`.
+   builds on it. It may not be sold, nor may discs made with it. Of its files, only the `.SSP` is needed.
+3. **This repository**: the modem patch is in `patch/doom`.
 4. **Sega's developer library**: the folder `netlink/h2h/library` of the Sega DTS CD of November 1996, as for the
    [SegaNet games](../patch/README.md#patching-a-disc). The XBAND menu, which dials, comes from there.
 5. **Python** 3.9 or later (tried with 3.12 and 3.14).
@@ -28,13 +24,14 @@ None of Sega's files and no game are in this repository, and none may be added.
 
 ## Patch it
 
-In the folder of the fix patch, on Linux. The paths are examples. Neither step changes the image it reads, or writes into a folder
-that exists, and each takes a few seconds.
+On Linux, in this repository's folder `patch/doom`. The paths are examples. Neither step changes the image it reads, or writes
+into a folder that exists, and each takes a few seconds.
 
 **1. The fix patch:**
 
 ```sh
-python3 tools/ssp_patch.py "$HOME/discs/Doom (JP)/Doom (JP).cue" "Doom (Japan) fix patch v0.3.SSP" fixed
+python3 tools/ssp_patch.py "$HOME/discs/Doom (JP)/Doom (JP).cue" \
+    "$HOME/discs/fix patch/Doom (Japan) fix patch v0.3.SSP" "$HOME/discs/doom-fixed"
 ```
 
 On Windows, the `SegaSaturnPatcher.exe` that comes with the fix patch does the same: its `README.txt` tells how.
@@ -43,24 +40,24 @@ On Windows, the `SegaSaturnPatcher.exe` that comes with the fix patch does the s
 number at the zone: leave it.
 
 ```sh
-SH_BIN="$HOME/toolchain/bin" python3 modem/build.py "fixed/Doom (JP).cue" doom-modem 91 \
-    "$HOME/netlink-zone" "$HOME/dts/netlink/h2h/library"
+SH_BIN="$HOME/toolchain/bin" python3 modem/build.py "$HOME/discs/doom-fixed/Doom (JP).cue" "$HOME/discs/doom-modem" 91 \
+    ../.. "$HOME/dts/netlink/h2h/library"
 ```
 
 Or with Docker, in the same folder:
 
 ```sh
-docker run --rm --user $(id -u):$(id -g) -v "$PWD":/doom -v "$HOME/netlink-zone":/zone:ro \
-    -v "$HOME/dts/netlink/h2h/library":/library:ro -w /doom -e SH_BIN=/opt/saturn/toolchain/bin \
-    willll/saturn-docker:gcc_14.4.0 python3 modem/build.py "fixed/Doom (JP).cue" doom-modem 91 /zone /library
+docker run --rm --user $(id -u):$(id -g) -v "$PWD/../..":/zone:ro -v "$HOME/discs":/discs \
+    -v "$HOME/dts/netlink/h2h/library":/library:ro -w /zone/patch/doom -e SH_BIN=/opt/saturn/toolchain/bin \
+    willll/saturn-docker:gcc_14.4.0 python3 modem/build.py "/discs/doom-fixed/Doom (JP).cue" /discs/doom-modem 91 /zone /library
 ```
 
-It ends with `Done: doom-modem/Doom (JP).cue` and the size of the network code. This disc works in emulators.
+It ends with `Done:`, the name of the new `.cue` and the size of the network code. This disc works in emulators.
 
 **3. For a real Saturn**, name the image `.bin` and write the track numbers with two digits, as on the copies that were tried:
 
 ```sh
-cd doom-modem
+cd "$HOME/discs/doom-modem"
 mv "Doom (JP).img" "Doom modem.bin"
 sed -E 's/"Doom \(JP\)\.img"/"Doom modem.bin"/; s/(TRACK|INDEX) ([0-9]) /\1 0\2 /' "Doom (JP).cue" > "Doom modem.cue"
 ```
@@ -83,6 +80,8 @@ set, see [deploy.md](deploy.md#point-the-bridges-at-it). Tried with the Japanese
    **B** in the lobby hangs up.
 
 To play alone or with the link cable, hold **START** while the disc starts.
+
+How the patch works, and its tests: [patch/doom/modem](../patch/doom/modem/README.md).
 
 ## If it does not work
 

@@ -1,0 +1,492 @@
+--- a/CMakeLists.txt	2026-12-30 20:52:53.782024391 -0500
++++ b/CMakeLists.txt	2026-12-30 20:52:53.795024285 -0500
+@@ -273,6 +273,7 @@
+     src/ss/cart.cpp
+     src/ss/cart/backup.cpp
+     src/ss/cart/cs1ram.cpp
++    src/ss/cart/nlmodem.cpp
+     src/ss/cart/bootrom.cpp
+     src/ss/cart/debug.cpp
+     src/ss/cart/extram.cpp
+diff -ruN a/src/mednafen.cpp b/src/mednafen.cpp
+--- a/src/mednafen.cpp	2026-12-30 18:43:36.055394497 -0500
++++ b/src/mednafen.cpp	2026-12-30 18:43:36.080837043 -0500
+@@ -2031,6 +2031,35 @@
+ 
+  ProcessAudio(espec);
+ 
++ if(const char* shot = getenv("SHOTFILE"))
++ {
++  const std::string req = std::string(shot) + ".req";
++  if(!remove(req.c_str()))
++  {
++   const std::string tmp = std::string(shot) + ".tmp";
++   if(FILE* o = fopen(tmp.c_str(), "wb"))
++   {
++    const MDFN_Rect& r = espec->DisplayRect;
++    fprintf(o, "P6 352 %d 255\n", r.h);
++    for(int y = r.y; y < r.y + r.h; y++)
++    {
++     const int w = (espec->LineWidths[0] == ~0) ? r.w : espec->LineWidths[y];
++     for(int x = 0; x < 352; x++)
++     {
++      const int px = r.x + x * w / 352;
++      int c[3] = { 0, 0, 0 };
++      const MDFN_Surface* s = espec->surface;
++      if(s->format.opp == 4) s->format.DecodeColor(s->pix<uint32>()[y * s->pitchinpix + px], c[0], c[1], c[2]);
++      else if(s->format.opp == 2) s->format.DecodeColor(s->pix<uint16>()[y * s->pitchinpix + px], c[0], c[1], c[2]);
++      for(int i = 0; i < 3; i++) fputc(c[i], o);
++     }
++    }
++    fclose(o);
++    rename(tmp.c_str(), shot);
++   }
++  }
++ }
++
+  if(qtrecorder)
+  {
+   int16 *sb_backup = espec->SoundBuf;
+diff -ruN a/src/ss/cart.cpp b/src/ss/cart.cpp
+--- a/src/ss/cart.cpp	2026-12-30 18:43:36.041722635 -0500
++++ b/src/ss/cart.cpp	2026-12-30 19:50:38.864014664 -0500
+@@ -26,6 +26,7 @@
+ 
+ #include "cart.h"
+ #include "cart/backup.h"
++#include "cart/nlmodem.h"
+ #include "cart/cs1ram.h"
+ #include "cart/bootrom.h"
+ #include "cart/extram.h"
+@@ -190,6 +191,11 @@
+ //	break;
+  }
+ 
++ if(getenv("NLMODEM"))
++  CART_NLModem_Init(&Cart);
++ if(getenv("LINKCABLE"))
++  CART_LinkCable_Init(&Cart);
++
+  for(auto& m : Cart.CS01_RW)
+   assert(m.Read16 != nullptr && m.Write8 != nullptr && m.Write16 != nullptr);
+ 
+diff -ruN a/src/ss/input/gamepad.cpp b/src/ss/input/gamepad.cpp
+--- a/src/ss/input/gamepad.cpp	2026-12-30 18:43:36.040965732 -0500
++++ b/src/ss/input/gamepad.cpp	2026-12-30 18:43:36.080607789 -0500
+@@ -42,7 +42,16 @@
+ 
+ void IODevice_Gamepad::UpdateInput(const uint8* data, const int32 time_elapsed)
+ {
+- buttons = (~(data[0] | (data[1] << 8))) &~ 0x3000;
++ uint8 pad[2] = { data[0], data[1] };
++ if(const char* path = getenv("PADFILE"))
++ {
++  if(FILE* f = fopen(path, "rb"))
++  {
++   if(fread(pad, 1, 2, f) != 2) { pad[0] = pad[1] = 0; }
++   fclose(f);
++  }
++ }
++ buttons = (~(pad[0] | (pad[1] << 8))) &~ 0x3000;
+ }
+ 
+ void IODevice_Gamepad::StateAction(StateMem* sm, const unsigned load, const bool data_only, const char* sname_prefix)
+diff -ruN a/src/ss/sh7095.inc b/src/ss/sh7095.inc
+--- a/src/ss/sh7095.inc	2026-12-30 18:43:36.042673076 -0500
++++ b/src/ss/sh7095.inc	2026-12-30 19:50:38.863621342 -0500
+@@ -1484,7 +1484,6 @@
+ 	SS_DBG(SS_DBG_WARNING | SS_DBG_SH2, "[%s] Unhandled %zu-byte write to on-chip low register area; address=0x%08x value=0x%08x\n", cpu_name, sizeof(T), A, V);
+ 	break;
+ 
+-#if 0
+    //
+    // SCI registers.
+    //
+@@ -1506,11 +1505,12 @@
+ 	break;
+ 
+    case 0x04:
+-	SCI.SSR = (SCI.SSR & ~SCI.SSRM & 0xF8) | (SCI.SSR & 0x06) | (V & 0x01);
++	SCI.SSR = (SCI.SSR & (V | ~SCI.SSRM) & 0xF8) | (SCI.SSR & 0x06) | (V & 0x01);	// a flag is cleared by writing 0 after reading 1
++	if(!(SCI.SSR & 0x80))
++	 SCI.SSR &= ~0x04;
+ 	SCI.SSRM = 0;
+ 	RecalcPendingIntPEX();
+ 	break;
+-#endif
+    //
+    // Free-running timer registers.
+    //
+@@ -1954,7 +1954,6 @@
+ 	SS_DBG(SS_DBG_WARNING | SS_DBG_SH2, "[%s] Unhandled %zu-byte read from on-chip low register area; address=0x%08x\n", cpu_name, sizeof(T), A);
+ 	break;
+ 
+-#if 0
+    //
+    // SCI registers.
+    //
+@@ -1982,7 +1981,6 @@
+    case 0x05:
+ 	ret = SCI.RDR;
+ 	break;
+-#endif
+    //
+    // FRT registers.  Some weirdness with 16-bit reads duplicating the lower 8 bits in the upper 8-bits, but the upper 8-bits are masked
+    // with the last data written to the FRT area or something...not emulated here.
+@@ -3059,7 +3057,6 @@
+  //
+  //
+  //
+-#if 0
+  {
+   const uint32 sci_ip_tmp = (SCI.SSR & SCI.SCR & 0xC4) | (SCI.SSR & 0x38);
+ 
+@@ -3077,7 +3074,6 @@
+     vecnum = (VCRB >> 0) & 0x7F;
+   }
+  }
+-#endif
+  //
+  //
+  //
+--- /dev/null
++++ b/src/ss/cart/nlmodem.cpp
+@@ -0,0 +1,309 @@
++/* NetLink modem cartridge for testing: a 16550 serial port at 0x05895001, a few AT commands, and a TCP socket as the phone line.
++   Used when the environment has NLMODEM=host:port. Dialling connects there and sends "DIAL <number>\r\n", as Kronos does.
++   Both directions run at 14400 bit/s, the speed of the Japanese modem, with the 16-byte receive FIFO of the real port.
++   The modem's answers (CONNECT and so on) go straight into it, whatever their length. */
++#include "common.h"
++#include "../scu.h"
++#include <sys/socket.h>
++#include <netinet/in.h>
++#include <netinet/tcp.h>
++#include <arpa/inet.h>
++#include <fcntl.h>
++#include <errno.h>
++#include <unistd.h>
++#include <time.h>
++#include <deque>
++#include <string>
++
++namespace MDFN_IEN_SS
++{
++#include "../sh7095.h"
++static const double CLOCK = 28636360, LINE = 14400 / 10.0;	// bytes a second
++static std::deque<uint8> FromLine, Held, FIFO, ToLine;
++static std::string Command;
++static uint8 IER, LCR, MCR, SCR, DLL, DLM;
++static uint8 Carrier;	// the carrier bit and, since the last read, whether it changed
++static bool Sent, Emptied;	// the transmitter ran empty: an interrupt until it is seen
++static int Sock = -1;
++static double RxCredit, TxCredit, PortCredit;
++static bool Latched = true;	// the real cartridge needs a write to 0x2582503D after every access
++static bool Power;	// by the console's commands 0x0A and 0x0B: off, every register reads 0xFF
++static sscpu_timestamp_t WakeUp;	// after its power comes back, the modem hears nothing for 2 seconds
++static sscpu_timestamp_t LastTime;	// in the console's own time, so that a busy computer loses nothing
++
++static void AdjustTS(const int32 delta)
++{
++ // unused for more than 75 seconds, they would overflow
++ LastTime = std::max<int64>((int64)LastTime + delta, -1000000000);
++ WakeUp = std::max<int64>((int64)WakeUp + delta, -1000000000);
++}
++
++static void Reply(const char* s)
++{
++ for(; *s; s++)
++  FIFO.push_back(*s);
++}
++
++static void HangUp(void)
++{
++ if(Sock >= 0)
++  close(Sock);
++ Sock = -1;
++ FromLine.clear();
++ Held.clear();
++ ToLine.clear();
++}
++
++static void Dial(const std::string& number)
++{
++ const std::string where = getenv("NLMODEM");
++ const size_t colon = where.find(':');
++ sockaddr_in a = {};
++ HangUp();
++ a.sin_family = AF_INET;
++ a.sin_port = htons(atoi(where.c_str() + colon + 1));
++ inet_pton(AF_INET, where.substr(0, colon).c_str(), &a.sin_addr);
++ Sock = socket(AF_INET, SOCK_STREAM, 0);
++ if(connect(Sock, (sockaddr*)&a, sizeof(a)) < 0)
++ {
++  HangUp();
++  Reply("\r\nNO CARRIER\r\n");
++  return;
++ }
++ const int one = 1;
++ setsockopt(Sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
++ fcntl(Sock, F_SETFL, O_NONBLOCK);
++ const std::string hello = "DIAL " + number + "\r\n";
++ if(send(Sock, hello.data(), hello.size(), MSG_NOSIGNAL) < 0) { }
++ Reply("\r\nCONNECT 14400\r\n");
++ RxCredit = TxCredit = PortCredit = 0;
++ LastTime = SH7095_mem_timestamp;
++}
++
++// With NLNORTS the modem sends whether the console asserts RTS or not.
++static bool Listening(void)
++{
++ static const bool ignore = getenv("NLNORTS");
++ return ignore || (MCR & 2);
++}
++
++static void Update(void)
++{
++ if(Sock < 0)
++  return;
++
++ const double passed = (SH7095_mem_timestamp - LastTime) / CLOCK;
++ LastTime = SH7095_mem_timestamp;
++ // With nothing to send, no credit builds up for later.
++ RxCredit = FromLine.empty() ? 1 : RxCredit + passed * LINE;
++ TxCredit = std::min(TxCredit + passed * LINE, 16.0);
++ PortCredit = !Listening() || Held.empty() ? 1 : PortCredit + passed * (1843200 / 16 / 10.0) / std::max(1, DLM << 8 | DLL);	// at the speed the program set
++
++ uint8 buf[256];
++ ssize_t n;
++ while((n = recv(Sock, buf, sizeof(buf), 0)) > 0)
++  FromLine.insert(FromLine.end(), buf, buf + n);
++ const bool closed = !n || (n < 0 && errno != EAGAIN);
++
++ for(; TxCredit >= 1 && !ToLine.empty(); TxCredit--)
++ {
++  if(send(Sock, &ToLine.front(), 1, MSG_NOSIGNAL) != 1)
++   break;
++  ToLine.pop_front();
++ }
++ for(; RxCredit >= 1 && !FromLine.empty(); RxCredit--)
++ {
++  Held.push_back(FromLine.front());
++  FromLine.pop_front();
++ }
++ // The modem holds everything while RTS is off, and while the port's 16 bytes are full. With NLSTRICT it loses what does
++ // not fit, as a plain serial port: XBAND's screen with both names, closed to interrupts for 11 ms a frame, then often
++ // fails, also in Puzzle Bobble 3, which plays on real Saturns.
++ static const bool strict = getenv("NLSTRICT");
++ for(; PortCredit >= 1 && !Held.empty() && Listening(); PortCredit--)
++ {
++  if(FIFO.size() < 16)
++   FIFO.push_back(Held.front());
++  else if(strict)
++   fprintf(stderr, "MODEM: byte lost\n");
++  else
++   break;
++  Held.pop_front();
++ }
++ if(closed && FromLine.empty() && Held.empty())
++ {
++  HangUp();
++  Reply("\r\nNO CARRIER\r\n");
++ }
++}
++
++/* The port's interrupt cause, as in its register 2; 1: none. XBAND works by them, on the cartridge's line 12. */
++static uint8 Cause(void)
++{
++ const uint8 now = Sock >= 0 ? 0x80 : 0;
++ if((Carrier ^ now) & 0x80)
++  Carrier = now | 0x08;
++ if((IER & 1) && !FIFO.empty()) return FIFO.size() >= 14 ? 4 : 12;
++ if((IER & 2) && Emptied) return 2;
++ if((IER & 8) && (Carrier & 0x08)) return 0;
++ return 1;
++}
++
++static void Interrupt(void)
++{
++ SCU_SetInt(SCU_INT_EXT0 + 12, Cause() != 1);
++}
++
++static void Transmit(uint8 v)
++{
++ if(Sock >= 0)
++ {
++  ToLine.push_back(v);
++  return;
++ }
++ if(SH7095_mem_timestamp < WakeUp)
++  return;
++ if(v != '\r')
++ {
++  Command += (char)toupper(v);
++  return;
++ }
++ std::string c;
++ c.swap(Command);
++ const size_t at = c.find("AT"), dt = c.find("DT");
++ if(at == std::string::npos)
++  return;
++ if(dt != std::string::npos)
++  Dial(c.substr(dt + 2));
++ else
++  Reply("\r\nOK\r\n");
++}
++
++static void Read16(uint32 A, uint16* DB)
++{
++ uint8 v = 0xFF;
++ if((A & 0xFFFE0) == 0x95000 && Latched && Power)
++ {
++  Latched = false;
++  Update();
++  switch((A >> 2) & 7)
++  {
++   case 0:
++	v = 0;
++	if(LCR & 0x80) v = DLL;
++	else if(!FIFO.empty()) { v = FIFO.front(); FIFO.pop_front(); }
++	break;
++   case 1: v = (LCR & 0x80) ? DLM : IER; break;
++   case 2: v = 0xC0 | Cause(); if((v & 15) == 2) Emptied = false; break;
++   case 3: v = LCR; break;
++   case 4: v = MCR; break;
++   case 5: v = (FIFO.empty() ? 0 : 1) | (ToLine.size() < 64 ? 0x60 : 0); break;
++   case 6: Cause(); v = 0x30 | Carrier; Carrier &= 0x80; break;
++   case 7: v = SCR; break;
++  }
++ }
++ Interrupt();
++ *DB = 0xFF00 | v;
++}
++
++static void Write8(uint32 A, uint16* DB)
++{
++ const uint8 v = *DB;
++ if((A & 0xFFFFF) == 0x2503D)
++  Latched = true;
++ if(!(A & 1) || (A & 0xFFFE0) != 0x95000 || !Latched || !Power)
++  return;
++ Latched = false;
++ Update();
++ switch((A >> 2) & 7)
++ {
++  case 0: if(LCR & 0x80) DLL = v; else { Transmit(v); Emptied = false; Sent = true; } break;
++  case 1: if(LCR & 0x80) DLM = v; else { if((v & 2) && !(IER & 2)) Emptied = true; IER = v; } break;
++  case 2: if(v & 2) FIFO.clear(); break;
++  case 3: LCR = v; break;
++  case 4: if((MCR & 1) && !(v & 1)) HangUp(); MCR = v; break;
++  case 7: SCR = v; break;
++ }
++ Interrupt();
++}
++
++void CART_NLModem_Power(bool on)
++{
++ if(on && !Power)
++  WakeUp = SH7095_mem_timestamp + (int)(2 * CLOCK);
++ if(!on)
++ {
++  HangUp();
++  FIFO.clear();
++  Command.clear();
++  IER = LCR = MCR = 0;
++ }
++ Power = on;
++}
++
++/* Every millisecond: what was sent has left the port, if the modem has room for more. */
++static sscpu_timestamp_t Modem_Update(sscpu_timestamp_t timestamp)
++{
++ Update();
++ if(Sent && ToLine.size() < 64)
++ {
++  Sent = false;
++  Emptied = true;
++ }
++ Interrupt();
++ return timestamp + 28636;
++}
++
++/* The link cable between two emulators: LINKCABLE=<own UDP port>:<the other's>. One byte each way per character time
++   at 9600 bit/s, on the master SH-2's serial port. Not a cartridge, but the cartridge's timer is free. */
++static int Cable = -1;
++
++static sscpu_timestamp_t Cable_Update(sscpu_timestamp_t timestamp)
++{
++ auto& s = CPU[0].SCI;
++ uint8 b;
++
++ if(!(s.SSR & 0x80))	// TDRE clear: a byte to send
++ {
++  if(send(Cable, &s.TDR, 1, 0) < 0) { }	// nobody at the other end
++  s.SSR |= 0x84;
++ }
++ if(!(s.SCR & 0x10))	// receiver off: what arrives is lost
++  while(recv(Cable, &b, 1, 0) == 1) { }
++ else if(!(s.SSR & 0x40) && recv(Cable, &b, 1, 0) == 1)
++ {
++  s.RDR = b;
++  s.SSR |= 0x40;
++ }
++ CPU[0].RecalcPendingIntPEX();
++ if(getenv("NLMODEM"))
++  Modem_Update(timestamp);
++ return timestamp + 28636360 / 960;
++}
++
++void CART_LinkCable_Init(CartInfo* c)
++{
++ int own = 0, other = 0;
++ sockaddr_in a = {};
++ sscanf(getenv("LINKCABLE"), "%d:%d", &own, &other);
++ Cable = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
++ a.sin_family = AF_INET;
++ a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++ a.sin_port = htons(own);
++ if(bind(Cable, (sockaddr*)&a, sizeof(a)) < 0)
++  throw MDFN_Error(errno, "link cable: port %d is not free", own);
++ a.sin_port = htons(other);
++ if(connect(Cable, (sockaddr*)&a, sizeof(a)) < 0)
++  throw MDFN_Error(errno, "link cable: port %d", other);
++ c->EventHandler = Cable_Update;
++}
++
++void CART_NLModem_Init(CartInfo* c)
++{
++ c->CS2M_SetRW8W16(0x3C, 0x3D, Read16, Write8);
++ for(unsigned o = 0; o < 0x20; o += 4)
++  c->CS2M_SetRW8W16(o, o | 1, Read16, Write8);
++ c->AdjustTS = AdjustTS;
++ c->EventHandler = Modem_Update;	// the link cable, if there is one, calls it too
++}
++}
+--- /dev/null
++++ b/src/ss/cart/nlmodem.h
+@@ -0,0 +1,6 @@
++namespace MDFN_IEN_SS
++{
++void CART_NLModem_Init(CartInfo* c);
++void CART_NLModem_Power(bool on);
++void CART_LinkCable_Init(CartInfo* c);
++}
+--- a/src/ss/smpc.cpp
++++ b/src/ss/smpc.cpp
+@@ -36,6 +36,8 @@
+ using namespace CDUtility;
+ 
+ #include "smpc.h"
++#include "cart.h"
++#include "cart/nlmodem.h"
+ #include "smpc_iodevice.h"
+ #include "sound.h"
+ #include "vdp1.h"
+@@ -1160,6 +1162,8 @@
+      if(SoundCPUOn)
+       TurnSoundCPUOff();
+     }
++    else if(ExecutingCommand == 0x0A || ExecutingCommand == 0x0B)	// modem on, off
++     CART_NLModem_Power(ExecutingCommand == 0x0A);
+     else if(ExecutingCommand == CMD_CDON)
+     {
+      CDOn = true;

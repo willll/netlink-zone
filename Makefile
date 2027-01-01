@@ -1,6 +1,6 @@
 # make help
 PYTHON ?= python3
-TESTS = test-zone test-emulator test-patch
+TESTS = test-zone test-emulator test-patch test-doom
 .PHONY: help run test $(TESTS) patch docs clean
 
 help:
@@ -22,6 +22,9 @@ test-emulator:  # uses TCP 65432 and UDP 20001-20002: fails while an emulator wa
 
 test-patch:
 	$(MAKE) -C patch test
+
+test-doom:
+	cd patch/doom/modem && $(PYTHON) test_server.py
 
 patch:
 	$(MAKE) -C patch

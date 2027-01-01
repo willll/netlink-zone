@@ -3,6 +3,7 @@
 - `saturn_wait/`: the small program that the lobby's Wait and Dial links send a console. **It needs no patched disc.** For the US
   NetLink discs.
 - `disc/`: makes a patched copy of an original Japanese SegaNet disc.
+- `doom/`: makes a Japanese Doom disc play over the modem, see [its guide](../docs/doom.md).
 
 ## Which games need a patched disc?
 
