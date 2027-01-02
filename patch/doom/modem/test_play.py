@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Plays a game between headless emulated Saturns (two, or more with --players) and checks that all stay identical.
 
-Usage: test_play.py EMULATOR DISC.cue BIOS_DIR [--mode coop|deathmatch] [--seconds 30] [--delay 3] [--lag 0] [--jitter 0]
+Usage: test_play.py EMULATOR DISC.cue BIOS_DIR [--mode coop|deathmatch] [--seconds 30]
 
-EMULATOR is Mednafen with mednafen-modem.patch. BIOS_DIR holds sega_101.bin.
+Through NetLink Zone, as in a real call. EMULATOR is Mednafen with mednafen-modem.patch. BIOS_DIR holds sega_101.bin.
 """
 import argparse
 import os
@@ -14,12 +14,9 @@ import struct
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-
-import server
 
 KEYS = {k: 1 << i for i, k in enumerate(["z", "y", "x", "rs", "up", "down", "left", "right", "b", "c", "a", "start"])}
 KEYS["ls"] = 1 << 15
@@ -33,39 +30,13 @@ NAMES = ["one", "two", "three", "four", "five", "six", "seven", "eight"]
 
 
 def start_zone(args, lines):
-    """NetLink Zone in place of server.py, with its emulator_modem.py between it and each console, as in a real call."""
+    """NetLink Zone, and its emulator_modem.py between it and each console."""
     run = lambda *a: subprocess.Popen([sys.executable, "-u", *map(str, a)], cwd=args.zone, stdout=lines, stderr=lines)
     http = args.port + 10
     return [run("netlink_zone.py", "--ip", "127.0.0.1", "--http-port", http, "--irc-port", http + 1, "--relay-port",
                 http + 2, "--control-port", 0)] + [
             run("emulator_modem.py", "--port", args.port + 20 + i, "--zone", f"http://127.0.0.1:{http}", "--peer",
                 f"10.0.0.{i + 1}") for i in range(args.players)]
-
-
-class Game(server.Game):
-    """The last players may be bots, which press random buttons: that takes no emulator."""
-    bots, idle = 0, False
-
-    def on_hello(self, console, m):
-        super().on_hello(console, m)
-        if not self.running and len(self.consoles) == self.wanted - self.bots:
-            for i in range(self.bots):
-                super().on_hello(server.Console(lambda data: None, f"bot {i + 1}"), m)
-
-    def on_sync(self, console, m):
-        for c in self.consoles[self.wanted - self.bots:]:
-            c.epoch = m[1]
-        super().on_sync(console, m)
-
-    def on_input(self, console, m):
-        if console is self.consoles[0]:
-            for c in self.consoles[self.wanted - self.bots:]:
-                if self.total % 8 == 0 or self.idle:
-                    # up or down, a turn or a step aside, fire or use
-                    c.keys = 0 if self.idle else (random.choice([0x1000, 0x1000, 0x2000]) | random.choice([0x4000, 0x8000, 0x80, 0x08])
-                                                  | random.choice([0x0100, 0x0200, 0x0400]))
-                c.frames.append(bytes([m[1], m[2], c.keys >> 8, c.keys & 0xF8 | m[4] & 7]))
-        super().on_input(console, m)
 
 
 class Saturn:
@@ -80,7 +51,7 @@ class Saturn:
         if args.cable:
             env["LINKCABLE"] = f"{port}:{port + 1}" if name == "one" else f"{port + 1}:{port}"
         if args.cable != "nomodem":
-            env["NLMODEM"] = f"127.0.0.1:{port + (20 + NAMES.index(name) if args.zone else 0)}"
+            env["NLMODEM"] = f"127.0.0.1:{port + 20 + NAMES.index(name)}"
         self.process = subprocess.Popen(
             [args.emulator, "-video.driver", "softfb", "-sound", "0", "-ss.region_autodetect", "0",
              "-ss.region_default", "jp", args.disc],
@@ -200,7 +171,7 @@ def on_unpause(saturns, *code):
         s.write(0x601F5A8, 0x0600C000)            # instead of a routine that the game calls there
 
 
-def death(both, everybody, game, shots):
+def death(both, everybody, shots):
     """Player 1 kills the last player, who is then born again."""
     last = everybody[-1]
     entry = lambda s, p: s.read(PLAYERS_AT) + 300 * p
@@ -217,12 +188,10 @@ def death(both, everybody, game, shots):
     until(lambda: all(s.read(entry(s, last) + 4) == 1 for s in both), 20, "the kill")
     assert [s.read(entry(s, 0) + 100) for s in both] == [n + 1 for n in frags], "the frag does not count"
     shots("death")
-    game.idle = False                             # a bot presses its buttons, a console this one
     end = time.time() + 40
     while not all(s.read(entry(s, last) + 4) == 0 for s in both):
         assert time.time() < end, "not born again"
         tap([s for s in both if s.read(SELF) == last], "a", hold=0.3)   # "use" in the default controls
-    game.idle = True
     wait_frames(both, 1.5)
 
 
@@ -310,29 +279,22 @@ def main():
     parser.add_argument("disc")
     parser.add_argument("bios")
     parser.add_argument("--mode", choices=["coop", "deathmatch"], default="coop")
-    for name, default in (("seconds", 30), ("delay", 3), ("lag", 0), ("jitter", 0), ("port", 2391), ("seed", 1), ("players", 2)):
+    for name, default in (("seconds", 30), ("port", 2391), ("seed", 1), ("players", 2)):
         parser.add_argument(f"--{name}", type=int, default=default)
-    parser.add_argument("--bots", type=int, default=0, help="how many of the players are bots of the server")
     parser.add_argument("--map", type=int, help="the level to start on")
-    parser.add_argument("--zone", help="folder of NetLink Zone: play through it instead of server.py (no bots, no lag)")
+    parser.add_argument("--zone", default=Path(__file__).resolve().parents[3], help="folder of NetLink Zone (default: this one)")
     parser.add_argument("--shots", help="folder for screenshots")
     parser.add_argument("--cable", choices=["nomodem", "L"],
                         help="play over the link cable: without modems, or with them by pressing L")
-    parser.add_argument("--sweep", help="also: measure the speed at these lags, such as 0,50,100")
     parser.add_argument("--full", action="store_true", help="also: pause, options, next level, one console lost")
-    parser.add_argument("--again", action="store_true", help="with --zone, also: back to the lobby and a second game")
+    parser.add_argument("--again", action="store_true", help="also: back to the lobby and a second game")
     args = parser.parse_args()
     random.seed(args.seed)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # so that the emulators are closed
     folder = Path(tempfile.mkdtemp(prefix="doomnet"))
     log = folder / "server.log"
-    args.host = "127.0.0.1"
     lines = open(log, "w", buffering=1)
-    game = Game(args.players, args.delay, lambda text: lines.write(time.strftime("%H:%M:%S ") + text + "\n"))
-    game.bots = args.bots
-    helpers = start_zone(args, lines) if args.zone else []
-    if not args.zone:
-        threading.Thread(target=server.serve, args=(args, game), daemon=True).start()
+    helpers = start_zone(args, lines)
     saturns = []
 
     def shots(label):
@@ -341,7 +303,7 @@ def main():
                 s.shot(Path(args.shots) / f"{args.port}-{label}-{s.name}.ppm")
 
     try:
-        saturns += [Saturn(args, folder, args.port, name) for name in NAMES[:args.players - args.bots]]
+        saturns += [Saturn(args, folder, args.port, name) for name in NAMES[:args.players]]
         everybody = range(args.players)
         both = saturns
         # 0.BIN is loaded and has copied the network code
@@ -372,7 +334,7 @@ def main():
         for n in range(4 if args.shots else 0):
             wait_frames(both, 1.5)
             saturns[0].shot(f"{args.shots}/{args.port}-connect{n}.ppm")
-        if args.zone and not args.cable:
+        if not args.cable:
             lobby(both, log)
             shots("lobby")
             tap(both[:1], "start")
@@ -413,7 +375,6 @@ def main():
         shots("game")
         print("players moved:", moved, "- places on console one:", [both[0].position(p) for p in everybody])
         assert all(moved)
-        game.idle = True
         for s in both:
             s.press()
         tics = [s.read(GAMETIC) for s in both]
@@ -421,20 +382,11 @@ def main():
         wait_frames(both, 3)                      # everybody stands still: the consoles must agree
         assert all([both[0].position(p) for p in everybody] == [s.position(p) for p in everybody] for s in both), "the consoles differ"
         assert not marked or all(s.read(OLD_PLAYERS, 150) == [0xDEADBEEF] * 150 for s in both), "the old table is in use"
-        for args.lag in map(int, args.sweep.split(",") if args.sweep else []):
-            wait_frames(both, 1.5)
-            t, v, n = time.time(), both[0].read(VBLS), game.frame
-            for _ in range(40):
-                both[_ % len(both)].press(random.choice(["up", "left", "right", "down"]))
-                time.sleep(0.2)
-            t, v, n = time.time() - t, both[0].read(VBLS) - v, game.frame - n
-            print(f"lag {2 * args.lag} ms there and back, delay {args.delay}: {n / t:.1f} frames a second"
-                  f" (emulator at {v / t / 0.6:.0f}% speed)", flush=True)
         if args.again:
             again(both, log, shots, args.players)
         if args.full:
             if args.mode == "deathmatch":
-                death(both, everybody, game, shots)
+                death(both, everybody, shots)
             screens(both, everybody, log, shots, args.cable)
             both[0].shot = lambda path: None
             dropout(both, shots)
@@ -443,7 +395,7 @@ def main():
             s.process.send_signal(signal.SIGKILL)
         for h in helpers:
             h.kill()
-        time.sleep(1 + args.lag / 500)
+        time.sleep(1)
         text = log.read_text()
         lost = sum((s.folder / "log").read_text(errors="replace").count("byte lost") for s in saturns)
         shutil.rmtree(folder)

@@ -231,6 +231,9 @@ class State:
         """Drops everything too old at the time now."""
         self.games.prune(now)
         self.calls.prune(now)
+        for g in self.games.open.values():  # who has no call left has left the game: its place is free again
+            live = {p: [t for t in tokens if t in self.calls.tokens] for p, tokens in g['calls'].items()}
+            g['calls'] = {p: tokens for p, tokens in live.items() if tokens}
         self.players.prune(now)
         self.visitors.prune(now, self.games.rivals)
         self.relays.prune(now)

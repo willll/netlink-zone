@@ -4,10 +4,8 @@ import html
 import io
 import json
 import os
-import random
 import re
 import socket
-import struct
 import time
 import unittest
 import unittest.mock
@@ -15,7 +13,7 @@ import urllib.error
 import urllib.request
 from contextlib import redirect_stdout
 
-from zone import control, doom, irc, pages, ppp, programs, rules, server, twocallers, web
+from zone import control, doom, irc, pages, programs, rules, server, web
 from zone import relay as zone_relay
 
 SATURN_UA = 'Mozilla/2.0 (compatible; PlanetWeb/1.114 Rally; SEGA Saturn; TV; 640,480)'
@@ -295,7 +293,6 @@ class Zone(unittest.TestCase):
             self.assertEqual(a.recv(64), b'MATCH')
             b.sendto(b'from the caller', relay)
             self.assertEqual(a.recv(64), b'from the caller')
-            self.assertIsNone(self.hub.relays.two_callers(b.getsockname()))
         # The caller first: the one who waits joins it.
         self.hub.lobby.visit('4.4.4.4', 'daytona')  # not a rematch
         caller = self.hub.matchmaker.dial('4.4.4.4', '9839')
@@ -442,6 +439,7 @@ class Zone(unittest.TestCase):
             u1.sendto(b'HELLO ' + t1, relay)
             self.assertEqual(u1.recv(64), b'MATCH')
 
+    @unittest.mock.patch.object(doom, 'PLAYERS_PER_IP', 99)
     def test_doom(self):
         """00091: the zone is the lobby and the server of the game, for 2 to 8 players."""
         now, out = [1000.0], {}
@@ -821,125 +819,6 @@ class Zone(unittest.TestCase):
         hub.state.visitors.names['10.0.1.7'] = ('Bob', time.time() - rules.NAME_KEPT - 1)
         self.assertIn('You are <B>Bob</B>', lobby('name?n=Bob'))  # free again
 
-    def callers(self):
-        """Two Daytona callers matched by the zone: their addresses and TwoCallers."""
-        a, b = ('1.1.1.1', 1000), ('2.2.2.2', 2000)
-        gid = self.hub.lobby.create_game(a[0], 'daytona')
-        self.hub.matchmaker.hello(self.hub.matchmaker.dial(a[0], gid), a)
-        self.hub.matchmaker.hello(self.hub.matchmaker.dial(b[0], gid), b)
-        return a, b, self.hub.relays.two_callers(a)
-
-    def test_only_two_daytona_callers_are_translated(self):
-        a, b, two = self.callers()
-        self.assertIsNotNone(two)
-        self.assertIs(two, self.hub.relays.two_callers(b))
-        gid = self.hub.lobby.create_game(a[0], 'segarally')
-        self.hub.matchmaker.hello(self.hub.matchmaker.dial(a[0], gid), a)
-        self.hub.matchmaker.hello(self.hub.matchmaker.dial(b[0], gid), b)
-        self.assertEqual(self.hub.relays.relay_to(a), b)
-        self.assertIsNone(self.hub.relays.two_callers(a))
-        t = self.hub.matchmaker.dial(a[0], self.hub.lobby.create_game(a[0], 'daytona'))  # answered by a waiting player
-        self.hub.matchmaker.hello(t, a)
-        self.hub.matchmaker.hello(self.hub.matchmaker.answer(t, b[0]), b)
-        self.assertEqual(self.hub.relays.relay_to(a), b)
-        self.assertIsNone(self.hub.relays.two_callers(a))
-
-    def test_two_callers(self):
-        a, b, two = self.callers()
-        sent, got = {a: 0, b: 0}, {a: b'', b: b''}
-        heard = {a: 0, b: 0}
-
-        def say(who, data):
-            """Modem bytes from one player; got collects what each receives."""
-            out = two.feed(who, data + twocallers.DATA + str(sent[who]).encode())
-            sent[who] += 1
-            for to, d in out:
-                pay, _, n = d.split(twocallers.PACKET)[0].rpartition(twocallers.DATA)
-                if int(n) == heard[to]:
-                    heard[to] += 1
-                    got[to] += pay
-
-        def frames(who):
-            f = [ppp.unstuff(x) for x in got[who].split(b'\x7e') if x]
-            got[who] = b''
-            for x in f:
-                self.assertEqual(ppp.fcs16(x), 0xf0b8)
-            return [x[:-2] for x in f]
-
-        def tcp(port, seq, ack, flags, data=b''):
-            p = bytearray(ppp.ip_packet(3000, seq, ack, flags, data))
-            p[12:16], p[16:20], p[20:22] = ppp.CALLER, ppp.WAITER, struct.pack('>H', port)
-            return ppp.stuff(b'\x21' + p)
-
-        # each asks for the caller's address; the other must hear the waiter's, and its answer come back right
-        say(a, ppp.stuff(b'\x80\x21\x01\x01\x00\x0a\x03\x06' + ppp.CALLER))
-        self.assertEqual(frames(b), [b'\x80\x21\x01\x01\x00\x0a\x03\x06' + ppp.WAITER])
-        say(b, ppp.stuff(b'\x80\x21\x02\x01\x00\x0a\x03\x06' + ppp.WAITER))
-        self.assertEqual(frames(a), [b'\x80\x21\x02\x01\x00\x0a\x03\x06' + ppp.CALLER])
-
-        # the first connection, as recorded from a caller; the answer is what a real waiting game sent
-        w = ppp.words
-        fields = [w(0x50, 0xffffffff)[:4], b'\xff' * 8 + w(200) + bytes(64), b"I'm a new player!\0\0\0", b'\0\xad\xbe\xef',
-                  w(0x4b8), w(0x12345678), b'', b'', b'']
-        blob = w(4, 1) + b''.join(w(len(f)) + f for f in fields)
-        rest = w(0x4b8, 4, 0, 0, 0, 0, 0xffffffff, 0, 0x12345678, 0x12345678, 0)
-        stream = w(1) + w(0x29a, 0x10006) + w(len(blob)) + blob + rest
-        fields[3], fields[4] = b'MISSING OPPONENT VALUE!\0', bytes(4)
-        blob = w(4, 1) + b''.join(w(len(f)) + f for f in fields)
-        answer = w(1) + w(0x29a, 0x10006) + w(len(blob)) + blob + w(0, 0, 0, 0x12345678, 0x12345678)
-        reply = {a: b'', b: b''}
-        for who in (a, b):
-            say(who, tcp(1024, 5000, 0, 2))
-            p = frames(who)[0][1:]
-            self.assertEqual(struct.unpack('>HHIIB', p[20:33]) + (p[33],), (3000, 1024, 1000, 5001, 0x50, 0x12))
-            self.assertEqual((ppp.csum(p[:20]), p[12:16]), (0, ppp.WAITER))
-            say(who, tcp(1024, 5001, 1001, 0x10))
-        for k in range(0, len(stream), 32):
-            for who in (a, b):
-                say(who, tcp(1024, 5001 + k, 1001 + len(reply[who]), 0x18, stream[k:k + 32]))
-                for to in (a, b):
-                    for p in frames(to):
-                        if p[1:][33] & 1:
-                            self.assertEqual(reply[to], answer)
-                        reply[to] += p[1:][40:]
-        self.assertEqual(reply, {a: answer, b: answer})
-
-        # the second connection: each SYN is the answer to the other's
-        say(a, tcp(1025, 7000, 0, 2))
-        self.assertEqual(got[b], b'')
-        say(b, tcp(1026, 9000, 0, 2))
-        for who, port, seq, ack in ((a, 1025, 9000, 7001), (b, 1026, 7000, 9001)):
-            p = next(p[1:] for p in frames(who) if p[1:][22:24] == struct.pack('>H', port))
-            self.assertEqual(struct.unpack('>HHIIB', p[20:33]) + (p[33],), (3000, port, seq, ack, 0x50, 0x12))
-        say(a, tcp(1025, 7001, 9001, 0x18, b'x'))
-        p = next(p[1:] for p in frames(b) if p[1:][22:24] == struct.pack('>H', 1026))
-        self.assertEqual((struct.unpack('>HHII', p[20:32]), p[40:]), ((3000, 1026, 7001, 9001), b'x'))
-
-        # the race program: untouched, flag bytes included; and a repeated datagram is not delivered twice
-        say(a, b'a' * 16)
-        got[b] = b''
-        race = bytes.fromhex('0000800000020000 8b7e')
-        say(a, race)
-        sent[a] -= 1
-        say(a, race)
-        self.assertEqual(got[b], race)
-
-    def test_two_callers_take_any_datagram(self):
-        r = random.Random(1)
-        for _ in range(300):
-            a, b, two = self.callers()
-            for n in range(12):
-                p = bytearray(ppp.ip_packet(1024, 5, 5, r.choice((2, 16, 17, 24)), bytes(r.randrange(40))))
-                p[20:24] = p[22:24] + p[20:22]
-                for _ in range(r.randrange(4)):
-                    p[r.randrange(len(p))] = r.choice((0, 1, 2, 0x45, 0x50, 0xff))
-                p = r.choice((b'\x21', b'\x80\x21', b'\xff\x03\x00\x21')) + p
-                d = ppp.stuff(p[:r.choice((len(p), r.randrange(len(p) + 1)))])
-                two.feed(r.choice((a, b)), d + twocallers.DATA + r.choice((str(n), '999999999', '', 'x')).encode())
-        a, b, two = self.callers()
-        d = b'\x7e'.join([ppp.stuff(b'\xc0\x21')[1:-1]] * 200) + b'\x7e'
-        self.assertLess(sum(len(x) for _, x in two.feed(a, d + twocallers.DATA + b'0')), 20 * len(d))  # no packet flood
-
     def test_ring_stops_when_the_caller_hangs_up(self):
         srv, _, _, hello, _ = self.ring_setup()
         hello()
@@ -953,6 +832,46 @@ class Zone(unittest.TestCase):
         self.assertFalse(self.hub.state.relays.pairs)
         self.hub.state.visitors.chatted = {'10.0.0.2': ('#daytona', 'bob', time.time()), '127.0.0.1': ('#rally', 'x', time.time())}
         self.assertEqual(self.hub.matchmaker.to_ring(self.hub.matchmaker.dial('10.0.0.2', '9839')), [])  # another room: not rung
+
+    def test_who_hangs_up_leaves_the_game(self):
+        lobby, calls = self.hub.lobby, self.hub.matchmaker
+        gid = lobby.create_game('10.0.0.1', 'duke')
+        gone = calls.dial('10.0.0.2', gid)
+        calls.hello(gone, ('10.0.0.2', 1))
+        self.hub.state.calls.tokens[gone]['at'] -= rules.HELLO_LOST + 1  # hung up just now
+        calls.hello(calls.dial('10.0.0.1', gid), ('10.0.0.1', 1))
+        self.assertEqual(lobby.open_games('duke', '10.0.0.3'), [])  # its place is kept for a redial
+        self.hub.state.calls.tokens[gone]['at'] -= rules.CALL_WAIT
+        self.assertEqual([o[0] for o in lobby.open_games('duke', '10.0.0.3')], [gid])
+        self.assertIsNotNone(calls.dial('10.0.0.3', gid))
+
+    def test_quick_link(self):
+        lobby, calls = self.hub.lobby, self.hub.matchmaker
+        quick = lambda **k: self.get('/netlink/lobby/duke/quick', **k)[1]
+        self.assertIn('no game was opened', quick(browser='Mozilla/5.0 (X11; Linux)'))
+        self.assertIn('no game was opened', self.get('/netlink/lobby/duke/create', browser='Googlebot')[1])
+        self.assertFalse(self.hub.state.games.open)
+        mine = re.search(r'Game ID: (\d{4})', quick())[1]
+        calls.dial('127.0.0.1', mine)  # its own last call is no opponent
+        self.assertEqual(lobby.quick('127.0.0.1', 'duke'), (mine, '', True))
+        other = lobby.create_game('10.0.0.3', 'duke')
+        self.assertEqual(lobby.quick('127.0.0.1', 'duke'), (other, '', False))
+        self.hub.state.calls.tokens.clear()
+        calls.dial('10.0.0.2', mine)
+        page = quick()  # a friend calls: not the other game
+        self.assertIn(f'Game ID: {mine}', page)
+        self.assertIn('Your opponent calls: you wait.', page)
+        self.assertNotIn('HREF="dial?', page)
+        self.assertEqual(self.hub.state.games.pending['127.0.0.1'][0], mine)
+
+    def test_doom_calls_are_limited(self):
+        d = doom.Doom(lambda data, addr: None)
+        for port in range(rules.PLAYERS_PER_IP + 1):
+            d.join(('10.0.0.1', port), 'token')
+        self.assertFalse(d.has(('10.0.0.1', rules.PLAYERS_PER_IP), 'token'))
+        d.join(('10.0.0.1', 0), 'again')  # a redial from a known address is not one more
+        d.join(('10.0.0.2', 1), 'token')
+        self.assertEqual(len(d.consoles), rules.PLAYERS_PER_IP + 1)
 
     def test_two_players_behind_one_address(self):
         gid = self.hub.lobby.create_game('10.0.0.7', 'daytona')

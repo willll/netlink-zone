@@ -18,8 +18,12 @@ check is a fingerprint of the players' positions: two that differ for the same f
 import time
 
 from .log import log
-from .rules import DOOM_DELAY, DOOM_LOST, HELLO_LOST
-from .twocallers import DATA, PACKET
+from .rules import DOOM_DELAY, DOOM_LOST, HELLO_LOST, PLAYERS_PER_IP
+
+## NetLink Revival datagram: bytes, DATA, number; newest first, with PACKET between.
+DATA = b'<dataSplit>'
+## See DATA.
+PACKET = b'<packetSplit>'
 
 ## Players in a game at most.
 SLOTS = 8
@@ -252,9 +256,11 @@ class Doom:
         self.consoles = {}
 
     def join(self, addr, token):
-        """The call token, from addr, has reached the zone."""
+        """The call token, from addr, has reached the zone. Past PLAYERS_PER_IP from one address, it gets no answer."""
         self.prune()
         self.drop(addr, 'called again')
+        if sum(ip == addr[0] for ip, _ in self.consoles) >= PLAYERS_PER_IP:
+            return log(f'DOOM {addr[0]} refused: too many calls')
         self.consoles[addr] = Console(self.sendto, addr, token, self.clock())
 
     def has(self, addr, token):

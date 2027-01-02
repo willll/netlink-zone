@@ -74,9 +74,13 @@ class Site:
 class Lobby(Handler):
     """One request. The lobby's pages are the page_X methods: each returns (page or None for the lobby, note)."""
 
+    def on_saturn(self):
+        """Whether the browser is that of a game's disc."""
+        return 'Saturn' in self.headers.get('User-Agent', '')
+
     def answer(self, code, kind, body, headers=()):
         """Only a Saturn has the pages' pictures, on its disc."""
-        if isinstance(body, str) and 'Saturn' not in self.headers.get('User-Agent', ''):
+        if isinstance(body, str) and not self.on_saturn():
             body = pages.elsewhere(body, PICTURES)
         super().answer(code, kind, body, headers)
 
@@ -141,9 +145,13 @@ class Lobby(Handler):
 
     def page_quick(self, client, game, query):
         """The first game to join, or else a new one."""
-        gid, own = self.server.site.hub.lobby.quick(client, game)
+        hub = self.server.site.hub
+        gid, state, own = hub.lobby.quick(client, game)
         if own:
-            return pages.game_page(game, gid, 'Your game is open: give its ID to your opponent.'), ''
+            hub.lobby.expect(client, gid)
+            text = {'waits': 'Your opponent is there, and waits for your call.', 'calls': 'Your opponent calls: you wait.',
+                    '': 'Your game is open: give its ID to your opponent.'}[state]
+            return pages.game_page(game, gid, text, state), ''
         return self.page_join(client, game, {'id': gid}) if gid else self.page_create(client, game, query)
 
     def page_test(self, client, game, query):
@@ -151,7 +159,9 @@ class Lobby(Handler):
         return pages.test_page(game, self.server.site.ip, self.server.site.irc_port), ''
 
     def page_create(self, client, game, query):
-        """Opens a game."""
+        """Opens a game, for a Saturn: nobody could play one that a PC or a search engine opened."""
+        if not self.on_saturn():
+            return None, 'You are not on a Saturn, so no game was opened. On a Saturn, this opens one for you.'
         hub = self.server.site.hub
         gid = hub.lobby.create_game(client, game)
         if not gid:

@@ -1,0 +1,22 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y genisoimage
+      - run: make -j test
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y graphviz
+      # Ubuntu's own version is older, and reports errors where there are none
+      - run: |
+          curl -sSfL -o /tmp/doxygen.tgz https://github.com/doxygen/doxygen/releases/download/Release_1_15_0/doxygen-1.15.0.linux.bin.tar.gz
+          echo "0ec2e5b2c3cd82b7106d19cb42d8466450730b8cb7a9e85af712be38bf4523a1  /tmp/doxygen.tgz" | sha256sum -c
+          tar xzf /tmp/doxygen.tgz -C /tmp
+          PATH=/tmp/doxygen-1.15.0/bin:$PATH make docs

@@ -3,9 +3,8 @@ import time
 
 from .chat import ChatRooms
 from .log import log
-from .rules import AUTO, CODE, DOOM, GAME, HELLO_LOST, RING_MAX, TWO_CALLERS_GAME, WAIT_GAME
+from .rules import AUTO, CODE, DOOM, GAME, HELLO_LOST, RING_MAX, WAIT_GAME
 from .tables import Calls
-from .twocallers import TwoCallers
 
 
 class Matchmaker:
@@ -207,8 +206,6 @@ class Matchmaker:
         call = {'id': c['id'], 'game': game, 'at': now, 'bytes': {addr: 0, to: 0}}
         if auto:  # who came last calls, the other is rung
             call['caller'], call['keys'] = addr, (c['key'], other['key'])
-        if game == TWO_CALLERS_GAME and not (c['waits'] or other['waits']):
-            call['two'] = TwoCallers(addr, to)
         p, q = c['player'], other['player']
         if p != q and game != '?' and not game.startswith('code-'):  # a code needs no memory
             for one, two in ((p, q), (q, p)):

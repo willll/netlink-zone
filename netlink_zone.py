@@ -13,9 +13,7 @@ emulator_modem.py for an emulator) asks `GET /netlink/dial?number=<what was dial
 `relay <UDP port> <token>` for a game, with " ring" behind it if this side waits (its bridge sends the
 Saturn RING at MATCH), or 404 for an ordinary call. It then sends `HELLO <token>` to the relay
 port; once both players are there the relay answers "MATCH" (with " CALL" to the player
-who must be the caller, for a disc that dials 000xx) and forwards every datagram to the other side. Two Daytona
-callers are joined too, as an experiment: the zone plays the waiting side for each until the race program starts
-(TwoCallers), but both are then player 1 and don't share a race.
+who must be the caller, for a disc that dials 000xx) and forwards every datagram to the other side.
 Players never reach each other directly.
 
     python3 netlink_zone.py --ip 203.0.113.5      # HTTP on 80 needs root or CAP_NET_BIND_SERVICE

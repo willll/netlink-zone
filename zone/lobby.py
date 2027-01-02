@@ -71,12 +71,17 @@ class GameLobby:
             return '' if name == 'a player' else name
 
     def quick(self, ip, game):
-        """The game ip had better play: (its ID, whether ip opened it itself), who is on the line first; or (None, False)."""
-        ids = [o[0] for o in self.open_games(game, ip)]
+        """The game ip had better play: its own if somebody is calling there, else another's, who is on the line first.
+        @return (its ID or None, 'waits', 'calls' or '' as in open_games(), whether ip opened it itself)
+        """
+        games = self.open_games(game, ip)
         with self.state.lock:
             own = {i for i, g in self.state.games.open.items() if g['by'] == ip}
-        gid = next((i for i in ids if i not in own), ids[0] if ids else None)
-        return gid, gid in own
+            called = {c['id'] for c in self.state.calls.tokens.values() if c['player'] != ip}
+        # in this order; an own game without a guest comes last, whatever ip's own last call there did
+        best = [(i, state, i in own) for i, _, state, _ in games if i in own and i in called and state] + \
+            [(i, state, False) for i, _, state, _ in games if i not in own] + [(i, '', True) for i, *_ in games if i in own]
+        return best[0] if best else (None, '', False)
 
     def room_of(self, ip):
         """The chat room of the lobby ip last looked at."""

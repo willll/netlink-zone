@@ -6,7 +6,7 @@ from .rules import RELAY_IDLE
 
 class RelayTable:
     """Pairs of UDP addresses. A call is {'id', 'game', 'at': start, 'bytes': {address: relayed from it}} and, for some,
-    'two': its TwoCallers, 'caller': the address told to call, 'keys': the bridges' keys."""
+    'caller': the address told to call, 'keys': the bridges' keys."""
 
     def __init__(self, lock):
         """@param lock shared with the other tables, see State"""
@@ -31,12 +31,6 @@ class RelayTable:
             if other:
                 other[1] = now
             return p[0]
-
-    def two_callers(self, addr):
-        """The TwoCallers of the call with the side addr, or None: a plain relay."""
-        with self.lock:
-            p = self.pairs.get(addr)
-            return p and p[2].get('two')
 
     def is_caller(self, addr):
         """Whether the side addr is to be told to call."""

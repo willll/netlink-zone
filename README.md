@@ -196,11 +196,7 @@ server of that game. If one hangs up, it ends for all. After a game, all are bac
 calls are in the log (`DOOM ...`), not on the control page; the zone's first web page shows who is in the lobby. Two real
 Saturns, with a Japanese and a US modem, played with an emulated one; more than 3 players were tried in emulators only. Discs from before the lobby have to be built again.
 
-### Two callers (Daytona): experimental
-
-If both players dial, each game expects the other to answer, so the zone plays the waiting side for both until the race
-program starts, then only forwards. They connect, but both are player 1: two real Saturns could not see each other's
-cars. Two callers in other games get a plain relay.
+One player has to wait: two who both dial are connected, but each game expects the other to answer, so no race starts.
 
 ## Emulators
 

@@ -23,8 +23,8 @@ test-emulator:  # uses TCP 65432 and UDP 20001-20002: fails while an emulator wa
 test-patch:
 	$(MAKE) -C patch test
 
-test-doom:
-	cd patch/doom/modem && $(PYTHON) test_server.py
+test-doom:  # needs genisoimage
+	cd patch/doom/tools && $(PYTHON) test_ssp_patch.py
 
 patch:
 	$(MAKE) -C patch

@@ -116,6 +116,5 @@ class Relay:
         if self.doom.feed(addr, data):
             return
         to = self.table.relay_to(addr, len(data))
-        two = to and self.table.two_callers(addr)
-        for dest, d in two.feed(addr, data) if two else [(to, data)] if to else ():
-            self.sock.sendto(d, dest)
+        if to:
+            self.sock.sendto(data, to)

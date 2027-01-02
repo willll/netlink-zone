@@ -154,7 +154,7 @@ def game_page(game, gid, text, state=''):
     links = links.replace('HREF="dial"', f'HREF="dial?id={gid}"').replace('HREF="wait"', f'HREF="wait?id={gid}"')
     return PAGE.format(title=f'NetLink Zone: {title(game)}', body=f'''<P>{text}</P>
 <P><FONT SIZE=6>Game ID: {gid}</FONT></P>
-<P>One player dials, the other waits: if both Dial, each races alone.</P>
+<P>One player dials, the other waits: if both Dial, no race starts.</P>
 {links}
 {AGAIN}
 <P>On an emulator:</P>

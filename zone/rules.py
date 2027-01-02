@@ -36,7 +36,7 @@ DOOM_LOST = 10
 PLAYER_KEPT = 3600
 ## Seconds after its last page or call that it is no longer listed.
 PLAYER_SEEN = 600
-## Players of any-name discs kept per address.
+## Players of any-name discs kept per address, and Doom calls at once.
 PLAYERS_PER_IP = 8
 ## Seconds an opened game waits for both players to dial its ID.
 GAME_OPEN = 600
@@ -64,5 +64,3 @@ MAX_GAMES = 200
 GAMES_PER_IP = 4
 ## The lobby whose game waits by its own means on an emulator: a call to 0 from there needs the Wait link.
 WAIT_GAME = 'daytona'
-## shortcut: the only game whose exchange TwoCallers knows; others need a recording.
-TWO_CALLERS_GAME = 'daytona'

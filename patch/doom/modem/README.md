@@ -25,8 +25,7 @@ The disc dials `00091`, which NetLink Zone (`zone/doom.py` there) knows: run the
 - B goes back: it leaves or closes the game, and in the lobby itself it ends the call.
 
 The zone draws the lobby, the console only shows it: a change there needs no new disc. Discs and zones from before the
-lobby don't work with those after it. `server.py` here follows the same protocol without the zone and the lobby, for
-tests with bots and artificial lag; a change to the protocol must be made in both.
+lobby don't work with those after it.
 
 ## The XBAND menu
 
@@ -65,15 +64,22 @@ check for a modem, which that build lacks. The disc holds Sega's files: for your
 
 2. Build Mednafen with the modem cartridge: apply `mednafen-modem.patch` to
    [mednafenSSDev](https://github.com/willll/mednafenSSDev) at commit `fddf30f` with `patch -p1`.
-3. Start the server: `python3 server.py`, with `--players 8` (or 3 to 7) for more than two
-4. Start the emulators, each with its own `MEDNAFEN_HOME`:
+3. Start the zone, and for each emulator the far end of its modem, in the folder of netlink-zone:
+
+   ```sh
+   python3 netlink_zone.py --ip 127.0.0.1 --http-port 8080
+   python3 emulator_modem.py --zone http://127.0.0.1:8080 --port 2391 --peer 10.0.0.1
+   python3 emulator_modem.py --zone http://127.0.0.1:8080 --port 2392 --peer 10.0.0.2
+   ```
+
+4. Start the emulators, each with its own port and `MEDNAFEN_HOME`:
 
    ```sh
    NLMODEM=127.0.0.1:2391 MEDNAFEN_HOME=~/saturn1 mednafen "doom-modem/Doom (JP).cue"
    ```
 
-5. On both: hold START while the disc starts if it has the XBAND menu; main menu, Game Mode "Cooperative" or "Deathmatch", START. The first console to connect chooses the game,
-   level and difficulty; with more than 2 players it is always deathmatch. The game starts when everybody is there.
+5. On both: hold START while the disc starts if it has the XBAND menu; main menu, Game Mode "Cooperative" or "Deathmatch", START. Then
+   create and join a game in the lobby.
 
 ## The connect screen
 
@@ -102,9 +108,9 @@ and a player has room, up to 10 starts.
 
 ## Input delay
 
-`server.py --delay N`: buttons act N frames after they are pressed (3 by default; the game draws about 20 to 30 a second). A longer
-delay hides more lag but feels slower. In tests on level 1, 3 frames hid about 80 ms of
-lag there and back, and 6 frames about 170 ms. `--lag` and `--jitter` add artificial lag, in ms each way, for tests.
+Buttons act 6 frames after they are pressed (`DOOM_DELAY` in `zone/rules.py`; the game draws about 20 to 30 a second). A
+longer delay hides more lag but feels slower. In tests on level 1, 3 frames hid about 80 ms of lag there and back, and 6
+frames about 170 ms.
 
 ## Files
 
@@ -112,13 +118,13 @@ lag there and back, and 6 frames about 170 ms. `--lag` and `--jitter` add artifi
 |---|---|
 | `doomnet.c`, `boot.s`, `doomnet.ld` | The code added to the game, at `0x06006800` |
 | `build.py` | Adds it to a disc |
-| `server.py` | The server; its first lines describe the protocol |
+| `../../../zone/doom.py` | The server, part of the zone; its first lines describe the protocol |
 | `mednafen-modem.patch` | A NetLink cartridge and a link cable for Mednafen, plus scripted input and screenshots for the tests. Under Mednafen's licence, the GPL version 2 |
 | `../tools/ssp_patch.py` | Applies the fix patch's `.SSP` file, as Sega Saturn Patcher does; `test_ssp_patch.py` checks it (needs `genisoimage`) |
 | `xband_lobby.c` | Once XBAND has called the lobby, it starts Doom |
 | `xband_check.c` | The XBAND loader's check for a modem |
 | `test_xband.py` | Check: new players from the XBAND menu through the lobby into a game |
 | `test_three.py` | Check: pause and options screen with three players |
-| `test_server.py`, `test_play.py` | Checks: the server's rules, and whole games between emulated Saturns, with `--bots` to fill up or `--zone FOLDER` through NetLink Zone |
+| `test_play.py` | Check: whole games between emulated Saturns, through the zone |
 
 Do not publish the built disc: it contains the game.

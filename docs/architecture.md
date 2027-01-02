@@ -7,8 +7,8 @@ class and function.
  bridge / browser          chat client            game datagrams        who runs the zone
         |                       |                        |                      |
      web.py                  irc.py                  relay.py              control.py       protocols
-   (pages.py,                   |                 (twocallers.py,               |
-   programs.py)                 |                     ppp.py)                   |
+   (pages.py,                   |                    (doom.py)                  |
+   programs.py)                 |                        |                      |
         |                       |                        |                      |
         +------ lobby.py -------+---- matchmaker.py -----+------- Desk ---------+           decisions
                       |                    |                        |
@@ -25,7 +25,6 @@ class and function.
 | `web.py`, `irc.py`, `relay.py`, `control.py` | one protocol each |
 | `pages.py`, `programs.py` | the HTML; what the lobby's links send a Saturn |
 | `doom.py` | the lobby and the server of Doom's games, for the calls to `00091`; only the relay's thread uses it, so without the lock |
-| `twocallers.py`, `ppp.py` | the experiment for two players who both dial |
 | `server.py` | `Hub`: the only place that chooses and connects the parts |
 
 ## Rules
