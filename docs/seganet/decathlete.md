@@ -44,9 +44,21 @@ It only reads the original, takes a few seconds, and ends with `done:` and the n
 optical drive emulator, or write its `.cue` to a CD-R in disc-at-once mode. The copy contains the game and Sega's files: it is for
 you, not for publishing.
 
+## Prepare the bridge
+
+Once, for all games. Every player needs a modem and an [ESP-SaturnModem-bridge](https://github.com/willll/ESP-SaturnModem-bridge)
+that is on their Wi-Fi. Then:
+
+1. Open the bridge's page, `http://` and its address on your network, and its **Bridge** tab.
+2. In **NetLink Zone server**, type the zone's address, such as `http://192.168.1.50:8080`, and press **Save and restart**.
+3. On the **Call** tab, the **Lobby** link must open the zone's page.
+
+When this disc dials, the bridge's **Log** tab shows `NetLink Zone: 00084 is a game`. [All the steps](../bridge.md), from the
+Wi-Fi to what to do if it does not work.
+
 ## Play
 
-Every player needs a copy patched with the number 84, a modem, and a bridge [that points at the zone](../deploy.md#point-the-bridges-at-it).
+Every player needs a copy patched with the number 84, and [a bridge that is prepared](#prepare-the-bridge).
 
 1. Start the disc and wait for the XBAND logo: it takes longer than the plain game. Press a button.
 2. Choose a player and type any name.

@@ -61,7 +61,7 @@ docker run --rm --user $(id -u):$(id -g) --entrypoint python3 -v "$PWD":/patch:r
 
 ### Playing
 
-The console needs a bridge with `netlink_zone` set. In the game's XBAND menu, choose any name, then Challenge. The disc dials
+The console needs [a bridge that is prepared](../docs/bridge.md). In the game's XBAND menu, choose any name, then Challenge. The disc dials
 `000` and the number, and stays on the line until somebody else plays the same game: up to 8 minutes in the game, but the zone
 gives up on a call it has not heard for 2 minutes. To play one particular person, use the Lobby link on your bridge's page.
 "MISSING LOCAL VALUE!" on the screen with both names is normal: that build has no statistics to show. Hold START while the disc

@@ -10,6 +10,7 @@ python3 netlink_zone.py --ip <IPv4 address of this machine, as the Saturns reach
 | Guide | For |
 |---|---|
 | [Deploying](docs/deploy.md) | a server of your own: ports, service, bridges, control page |
+| [Preparing the bridge](docs/bridge.md) | every player: the Wi-Fi, the zone's address, a check |
 | [Patching discs](patch/README.md) | the Japanese SegaNet games, a page for each, and the program sent to a waiting Saturn |
 | [Patching Doom](docs/doom.md) | Doom over the modem, for 2 to 8 players |
 | [Debugging](docs/debug.md) | calls that don't meet, freezes, the log |
@@ -92,7 +93,7 @@ zone remembers which game's page each player opened, so any short number means t
 to one ID are connected to each other too, for programs that need no waiting side. Until someone dials it, a game makes
 room for a newer one once its player has 4 open.
 
-The bridge needs the zone's address, [see](docs/deploy.md#point-the-bridges-at-it).
+The bridge needs the zone's address, see [Preparing the bridge](docs/bridge.md).
 
 The pages look like the original Zone's: the US game discs hold its logo and menu bars, and the browser takes them from
 the player's own disc (`file://zone.gif`). None of Sega's pictures are here. A PC can't read them from a disc: to see them

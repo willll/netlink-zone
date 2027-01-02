@@ -72,10 +72,21 @@ Take the new `.cue` for each build: the music's place on the disc changes with t
 `Doom modem.bin` to your optical drive emulator (tried with a Fenrir), or write the `.cue` to a CD-R in disc-at-once mode (not
 tried). The copy contains the game and Sega's files: it is for you, not for publishing.
 
+## Prepare the bridge
+
+Once, for all games. Every player needs a modem and an [ESP-SaturnModem-bridge](https://github.com/willll/ESP-SaturnModem-bridge)
+that is on their Wi-Fi. Then:
+
+1. Open the bridge's page, `http://` and its address on your network, and its **Bridge** tab.
+2. In **NetLink Zone server**, type the zone's address, such as `http://192.168.1.50:8080`, and press **Save and restart**.
+3. On the **Call** tab, the **Lobby** link must open the zone's page.
+
+When this disc dials, the bridge's **Log** tab shows `NetLink Zone: 00091 is a game`. [All the steps](bridge.md), from the
+Wi-Fi to what to do if it does not work.
+
 ## Play
 
-The console needs a modem and an [ESP-SaturnModem-bridge](https://github.com/willll/ESP-SaturnModem-bridge) with `netlink_zone`
-set, see [deploy.md](deploy.md#point-the-bridges-at-it). Tried with the Japanese modem and the US one.
+Every player needs [a bridge that is prepared](#prepare-the-bridge). Tried with the Japanese modem and the US one.
 
 1. Start the disc: the XBAND menu comes first. Choose a player and type a name, which the others will see.
 2. Choose **Challenge**, then **Yes**. Doom starts by itself and shows the lobby.

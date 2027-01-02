@@ -59,7 +59,7 @@ Saturns or emulators, and look for `RELAY game ...` in the log ([debug.md](debug
 
 ## Point the bridges at it
 
-In the bridge's `data/config.json`, or on its web page:
+On the **Bridge** tab of each bridge's page, or in its `data/config.json`; [bridge.md](bridge.md) has all the steps for the players:
 
 ```json
 "netlink_zone": "http://<address>:<HTTP port>"
