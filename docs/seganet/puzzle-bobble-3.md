@@ -33,6 +33,13 @@ python3 disc/patch_disc.py "$HOME/discs/Puzzle Bobble 3 for SegaNet (Japan).zip"
         "$HOME/dts/netlink/h2h/library" "$HOME/discs/Puzzle Bobble 3 for SegaNet (Japan) - any name" 82
 ```
 
+Or with [Docker](../../patch/README.md#with-docker) alone, without Python or `make`:
+
+```sh
+./docker.sh "$HOME/discs/Puzzle Bobble 3 for SegaNet (Japan).zip" \
+            "$HOME/dts/netlink/h2h/library" "$HOME/discs/Puzzle Bobble 3 for SegaNet (Japan) - any name" 82
+```
+
 It only reads the original, takes a few seconds, and ends with `done:` and the name of the new `.cue`. Copy the new folder to your
 optical drive emulator, or write its `.cue` to a CD-R in disc-at-once mode. The copy contains the game and Sega's files: it is for
 you, not for publishing.
@@ -63,6 +70,7 @@ The patch is in this repository, in [`patch/disc`](../../patch/disc), the same f
 - [`patch_disc.py`](../../patch/disc/patch_disc.py): the program you run; finds where the files fit, and writes the copy
 - [`xband.py`](../../patch/disc/xband.py): the changes to Sega's network files
 - [`cdimage.py`](../../patch/disc/cdimage.py): reads and writes the disc image
+- [`docker.sh`](../../patch/docker.sh): runs it in Docker
 - [`test_patch_disc.py`](../../patch/disc/test_patch_disc.py): the tests
 
 [What is changed](../../patch/README.md#what-is-changed) explains it. Sega's own files are not in there.

@@ -24,6 +24,20 @@ None of Sega's files and no game are in this repository, and none may be added.
 
 ## Patch it
 
+### With Docker, in one go
+
+With [Docker](../patch/README.md#with-docker) you need neither Python nor the compiler. In this repository's folder `patch`, with your
+own paths: the disc, Sega's library, the new folder, Doom's number, the fix patch.
+
+```sh
+./docker.sh "$HOME/discs/Doom (JP)/Doom (JP).cue" "$HOME/dts/netlink/h2h/library" "$HOME/discs/doom-modem" 91 \
+            "$HOME/discs/fix patch/Doom (Japan) fix patch v0.3.SSP"
+```
+
+It does the three steps below. The new folder has `Doom modem.cue` and `Doom modem.bin`, for emulators and real Saturns.
+
+### Step by step
+
 On Linux, in this repository's folder `patch/doom`. The paths are examples. Neither step changes the image it reads, or writes
 into a folder that exists, and each takes a few seconds.
 
@@ -42,14 +56,6 @@ number at the zone: leave it.
 ```sh
 SH_BIN="$HOME/toolchain/bin" python3 modem/build.py "$HOME/discs/doom-fixed/Doom (JP).cue" "$HOME/discs/doom-modem" 91 \
     ../.. "$HOME/dts/netlink/h2h/library"
-```
-
-Or with Docker, in the same folder:
-
-```sh
-docker run --rm --user $(id -u):$(id -g) -v "$PWD/../..":/zone:ro -v "$HOME/discs":/discs \
-    -v "$HOME/dts/netlink/h2h/library":/library:ro -w /zone/patch/doom -e SH_BIN=/opt/saturn/toolchain/bin \
-    willll/saturn-docker:gcc_14.4.0 python3 modem/build.py "/discs/doom-fixed/Doom (JP).cue" /discs/doom-modem 91 /zone /library
 ```
 
 It ends with `Done:`, the name of the new `.cue` and the size of the network code. This disc works in emulators.
@@ -86,6 +92,7 @@ To play alone or with the link cable, hold **START** while the disc starts.
 The modem patch is in this repository, in [`patch/doom`](../patch/doom):
 
 - [`modem/build.py`](../patch/doom/modem/build.py): the program you run; compiles the code and puts it on the disc
+- [`docker.sh`](../patch/docker.sh): does all steps in Docker
 - [`modem/doomnet.c`](../patch/doom/modem/doomnet.c): what runs on the Saturn: the modem, the lobby, the game between 2 to 8 players
 - [`modem/xband_lobby.c`](../patch/doom/modem/xband_lobby.c) and [`modem/xband_check.c`](../patch/doom/modem/xband_check.c): the changes
   to the XBAND menu

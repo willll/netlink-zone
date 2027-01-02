@@ -35,6 +35,30 @@ game itself is unchanged.
 Write the new `.cue` to a CD-R in disc-at-once mode, or copy the folder to your optical drive emulator, as you do with other
 backups. The copy contains Sega's files: it is for you, not for publishing.
 
+### With Docker
+
+`docker.sh` does the same with nothing but [Docker](https://docs.docker.com/get-started/get-docker/) installed, and patches Doom too,
+all steps at once:
+
+```sh
+cd patch
+./docker.sh "$HOME/discs/Puyo Puyo Sun for SegaNet (Japan).zip" "$HOME/dts/netlink/h2h/library" "$HOME/discs/Puyo Puyo Sun, any name" 86
+```
+
+The order is: the original disc, Sega's library, the new folder, the game's number, and for Doom (91) the fix patch. The first time,
+it downloads [saturn-docker](https://github.com/willll/saturn-docker), 3 GB on the disk. SegaNet games do with any image that has
+Python: put `IMAGE=python:3-alpine` before `./docker.sh` for one of 50 MB. The container only reads your originals, and writes only
+in the folder where the copy goes. In its messages, `/disc`, `/library`, `/fix` and `/out` are the folders you named. Tried on
+Linux.
+
+Without the script, in the folder `patch`, with your discs in `$HOME/discs`:
+
+```sh
+docker run --rm --user $(id -u):$(id -g) --entrypoint python3 -v "$PWD":/patch:ro -v "$HOME/discs":/discs \
+    -v "$HOME/dts/netlink/h2h/library":/library:ro willll/saturn-docker:gcc_14.4.0 \
+    /patch/disc/patch_disc.py "/discs/Puyo Puyo Sun for SegaNet (Japan).zip" /library "/discs/Puyo Puyo Sun, any name" 86
+```
+
 ### Playing
 
 The console needs a bridge with `netlink_zone` set. In the game's XBAND menu, choose any name, then Challenge. The disc dials
